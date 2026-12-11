@@ -17,7 +17,9 @@ namespace ScreenLingo {
             {M2M,"M2M100 · 418M · INT8"}, {Opus,"OPUS-MT · 轻量 · INT8"}
         };
         public string Target { get; set; }
+        public string SourceLanguage { get; set; }
         public string OcrLanguage { get; set; }
+        public bool UseLocalOcr { get; set; }
         public string DeepLUrl { get; set; }
         public string DeepLSecret { get; set; }
         public string ChatUrl { get; set; }
@@ -86,7 +88,18 @@ namespace ScreenLingo {
             {"IT","Italiano"}, {"PT-BR","Português (BR)"}, {"RU","Русский"}, {"AR","العربية"},
             {"NL","Nederlands"}, {"PL","Polski"}, {"ID","Bahasa Indonesia"}, {"TR","Türkçe"}, {"UK","Українська"}
         };
-        public string TargetName() { return Languages.ContainsKey(Target) ? Languages[Target] : Target; }
+        public static readonly Dictionary<string,string> TranslationLanguages = new Dictionary<string,string> {
+            {"EN","英语"}, {"JA","日语"}, {"ZH-HANS","简体中文"}, {"ZH-HANT","繁体中文"}, {"KO","韩语"},
+            {"FR","法语"}, {"DE","德语"}, {"ES","西班牙语"}, {"IT","意大利语"}, {"PT","葡萄牙语"}, {"RU","俄语"},
+            {"AR","阿拉伯语"}, {"NL","荷兰语"}, {"PL","波兰语"}, {"ID","印度尼西亚语"}, {"TR","土耳其语"}, {"UK","乌克兰语"}
+        };
+        public string TranslationSource() {
+            return String.IsNullOrEmpty(SourceLanguage) && Provider == "local" ? "EN" : SourceLanguage ?? "";
+        }
+        public string TargetName() {
+            if (Provider == "local" && TranslationLanguages.ContainsKey(Target)) return TranslationLanguages[Target];
+            return Languages.ContainsKey(Target) ? Languages[Target] : Target;
+        }
         public string ProviderName() {
             if (Provider == "local") return LocalModel == Opus ? "OPUS-MT · 本地" : "M2M100 · 本地";
             return Provider == "deepl" ? "DeepL 翻译 API" : "大模型 API";

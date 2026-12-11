@@ -20,7 +20,8 @@ namespace ScreenLingo {
         static int Main(string[] args) {
             Console.OutputEncoding = new UTF8Encoding(false);
             try {
-                if (args.Contains("--desktop")) Desktop();
+                if (args.Contains("--local-ocr")) LocalOcrChecks();
+                else if (args.Contains("--desktop")) Desktop();
                 else Core().GetAwaiter().GetResult();
                 return 0;
             } catch (Exception ex) { Console.Error.WriteLine(ex); return 1; }
@@ -36,11 +37,30 @@ namespace ScreenLingo {
             }
             return b;
         }
+        static void LocalOcrChecks() {
+            LocalOcr.Validate();
+            using (var worker = new LocalOcr())
+            using (var image = new Bitmap(640,180))
+            using (var g = Graphics.FromImage(image))
+            using (var font = new Font("Yu Gothic UI",28,GraphicsUnit.Pixel)) {
+                g.Clear(Color.White);
+                TextRenderer.DrawText(g,"切符はもう買いました。",font,new Point(16,12),Color.Black);
+                TextRenderer.DrawText(g,"Resume game",font,new Point(16,90),Color.Black);
+                var frame = Frame.FromBitmap(image);
+                var lines = worker.Read(frame,true,new TargetLanguage("ZH-HANS","JA"),CancellationToken.None);
+                Check(lines.Where(l=>!l.SkipTranslation).Select(l=>l.Text).SequenceEqual(new[]{"切符はもう買いました。","Resume game"}),
+                    "PP-OCRv5 reads Japanese and English in the same frame");
+                Check(lines[0].Bounds.Top < lines[1].Bounds.Top && lines.All(l => l.Bounds.Width > 60),"local OCR caption coordinates");
+                g.Clear(Color.White);
+                Check(worker.Read(Frame.FromBitmap(image),false,null,CancellationToken.None).Count==0,"blank frame clears local OCR results");
+            }
+        }
         static async Task Core() {
             var config = new Config();
             var engine = Recognition.Engine("");
             Console.WriteLine("OCR " + engine.RecognizerLanguage.LanguageTag);
             FilterChecks();
+            ParagraphChecks();
             using (var bilingual = Fixture("已经是中文","Open settings")) {
                 var reader = new TargetLanguage("ZH-HANS");
                 var parts = await Recognition.Read(engine,Frame.FromBitmap(bilingual),false,reader);
@@ -98,6 +118,14 @@ namespace ScreenLingo {
                     Check(mixed[0]=="英国" && mixed[1]==result[0] && mixed[2]=="日本" && mixed[3]=="英国" &&
                         mixed[4]=="印度" && mixed[5].Contains("我住在英国") && mixed[6]=="英国" && mixed[7]=="印度" &&
                         mixed[8]=="英国","mixed labels and model outputs retain order and sentence context");
+                    var menu = await translator.Translate(new[]{"WORLD√","SCIENCE V","U.S.v","Sign in","NEWSLETTERS",
+                        "QUIZZES","BBC","I Reject All (except Strictly Necessary)"},CancellationToken.None);
+                    Check(menu.SequenceEqual(new[]{"国际","科学","美国","登录","新闻简报","测验","BBC","仅允许必要项"}),
+                        "news navigation, brand names and privacy controls");
+                    var sentences = new[]{"The report comes from the U.S. government.","About 1.5 million people live here."};
+                    var report = await translator.Translate(new[]{String.Join(" ",sentences),sentences[0],sentences[1]},CancellationToken.None);
+                    Check(report[0]==report[1]+report[2] && report[1].Contains("美国") && report[2].Any(Char.IsDigit),
+                        "wrapped news paragraph preserves sentence order, abbreviations and numeric content");
                 }
                 var occupied = lines.Select(l => l.Bounds).ToList();
                 var pos = Overlay.Place(lines[0].Bounds,new Size(90,22),new Rectangle(0,0,540,170),occupied,config);
@@ -109,6 +137,32 @@ namespace ScreenLingo {
                 var translated = await light.Translate(new[]{"Start game"},CancellationToken.None);
                 Check(translated[0].Contains("游戏"),"selectable lightweight local model");
             }
+            using (var japanese = new Translator(new Config { LocalModel=Config.M2M,SourceLanguage="JA",Target="ZH-HANS" })) {
+                var translated = await japanese.Translate(new[]{"設定を保存しますか？"},CancellationToken.None);
+                Check(translated.Single().Contains("设置"),"Japanese to simplified Chinese through the local worker");
+            }
+            using (var english = new Translator(new Config { LocalModel=Config.M2M,SourceLanguage="JA",Target="EN" })) {
+                var translated = await english.Translate(new[]{"こんにちは。"},CancellationToken.None);
+                Check(translated.Single().Any(c => c >= 'a' && c <= 'z'),"selected non-Chinese local target");
+            }
+        }
+        static Line WebRow(string text,int left,int top,int width) {
+            return new Line { Text=text,Bounds=new Rectangle(left,top,width,15),RowHeight=15,WholeLine=true,
+                Color=Color.Black,Paper=Color.White };
+        }
+        static void ParagraphChecks() {
+            var first=WebRow("We and selected third parties use tracking technologies to",10,8,365);
+            var second=WebRow("collect information about you and your device.",10,27,300);
+            var next=WebRow("Manage your privacy choices",10,47,210);
+            var sidebar=WebRow("Latest news",410,14,104);
+            var joined=Paragraphs.Join(new List<Line>{sidebar,next,second,first});
+            Check(joined.Count==3 && joined[0].Text==first.Text+" "+second.Text && joined[0].Paragraph &&
+                joined[0].Bounds==Rectangle.Union(first.Bounds,second.Bounds) && joined.Contains(sidebar) && joined.Contains(next),
+                "join soft-wrapped English only inside its column");
+            var button=WebRow("OK",333,26,28);
+            Check(Paragraphs.Join(new List<Line>{first,second,button}).Count==3,"neighboring control prevents paragraph overwrite");
+            second.WholeLine=false;
+            Check(Paragraphs.Join(new List<Line>{first,second}).Count==2,"keep fragments around a protected token separate");
         }
         static string[] PendingText(string text, TargetLanguage target) {
             return TextFilter.Split(text,target).Where(s => !s.Skip).Select(s => text.Substring(s.Start,s.End-s.Start).Trim()).ToArray();
@@ -139,6 +193,9 @@ namespace ScreenLingo {
                 "disabled filter and unrecognized targets preserve input");
             var old = new System.Web.Script.Serialization.JavaScriptSerializer().Deserialize<Config>("{\"Provider\":\"local\"}");
             Check(!old.CaptureSubtitles && old.SkipTargetLanguage && !old.CloseToTray,"defaults for existing settings files");
+            Check(old.TranslationSource()=="EN","older local settings keep English as their source");
+            old.Provider = "chat";
+            Check(old.TranslationSource()=="","older online settings keep automatic source detection");
             var serializer = new System.Web.Script.Serialization.JavaScriptSerializer();
             old.CloseToTray = true;
             Check(serializer.Deserialize<Config>(serializer.Serialize(old)).CloseToTray,"tray preference survives a settings round trip");
@@ -149,7 +206,8 @@ namespace ScreenLingo {
             try {
                 string url = "http://127.0.0.1:" + ((IPEndPoint)listener.LocalEndpoint).Port + (deepl ? "/v2/translate" : "/v1/chat/completions");
                 var config = new Config { Provider = deepl ? "deepl" : "chat", DeepLUrl = url, ChatUrl = url,
-                    DeepLSecret = Config.Seal("test-only"), ChatSecret = Config.Seal("test-only"), ChatModel = "test-model" };
+                    DeepLSecret = Config.Seal("test-only"), ChatSecret = Config.Seal("test-only"), ChatModel = "test-model",
+                    SourceLanguage = testButton == null ? "JA" : "" };
                 var serve = Task.Run(async () => {
                     using (var client = await listener.AcceptTcpClientAsync())
                     using (var stream = client.GetStream()) {
@@ -169,7 +227,8 @@ namespace ScreenLingo {
                         while (offset < size) { int read = stream.Read(body,offset,size-offset); if (read == 0) throw new EndOfStreamException(); offset += read; }
                         string data = Encoding.UTF8.GetString(body);
                         Check(headers.Contains(deepl ? "DeepL-Auth-Key test-only" : "Bearer test-only") &&
-                            data.Contains(testButton == null ? "Open settings" : "Hello") && data.Contains(deepl ? "ZH-HANS" : "test-model"),"request for " + config.Provider);
+                            data.Contains(testButton == null ? "こんにちは" : "Hello") && data.Contains(deepl ? "ZH-HANS" : "test-model"),"request for " + config.Provider);
+                        if (testButton == null) Check(data.Contains(deepl ? "\"source_lang\":\"JA\"" : "from JA into"),"send selected source language to " + config.Provider);
                         string response = deepl ? "{\"translations\":[{\"text\":\"设置\"}]}" :
                             "{\"choices\":[{\"message\":{\"content\":\"[\\\"设置\\\"]\"}}]}";
                         var bytes = Encoding.UTF8.GetBytes(response);
@@ -180,7 +239,7 @@ namespace ScreenLingo {
                 });
                 if (testButton != null) await testButton(config);
                 else using (var translator = new Translator(config)) {
-                    var result = await translator.Translate(new[]{"Open settings"},CancellationToken.None);
+                    var result = await translator.Translate(new[]{"こんにちは"},CancellationToken.None);
                     Check(result.Single() == "设置","response for " + config.Provider);
                 }
                 await serve;
@@ -253,6 +312,16 @@ namespace ScreenLingo {
                         }
                         Check(cleanLines.Select(l=>l.Text).SequenceEqual(lines.Select(l=>l.Text)) && overlay.Displayed,
                             "private OCR frame contains only original text while subtitle stays visible");
+                        cfg.Placement="inline";
+                        overlay.DrawLines(area,lines,sampleTranslations,cfg); Native.DwmFlush();
+                        var originalBounds = lines[0].Bounds; originalBounds.Offset(area.Location);
+                        Check(overlay.Bounds==originalBounds && overlay.CoversSource &&
+                            ChangedPixels(frame,Frame.Capture(area),area,originalBounds)>40,"inline caption stays inside original text");
+                        Check(frame.SameImage(overlay.CaptureBehindCaptions(area)),"private capture reads through an opaque inline caption");
+                        form.BackgroundImage=null; form.Refresh(); Native.DwmFlush();
+                        Check(!frame.SameImage(overlay.CaptureBehindCaptions(area)),"private capture sees changes behind the inline caption");
+                        form.BackgroundImage=bitmap; form.Refresh(); Native.DwmFlush();
+                        cfg.Placement="auto";
                         cfg.CaptureSubtitles = false;
                         overlay.DrawLines(area,lines,sampleTranslations,cfg); Native.DwmFlush(); await Task.Delay(100);
                         Check(overlay.VisibleMask==null && overlay.CaptureExcluded,"switching off reapplies Windows capture exclusion");
@@ -291,11 +360,20 @@ namespace ScreenLingo {
                         using (var settings = new Settings(cfg,updated => { chosen = updated; return null; })) {
                             settings.Show(form); await Task.Delay(100);
                             var selects = Descendants(settings).OfType<ComboBox>().ToList();
-                            var provider = selects.First(c => c.Items.Count==3);
+                            var provider = selects.Single(c => c.Items.OfType<KeyValuePair<string,string>>().Any(p=>p.Key=="deepl"));
+                            var ocrEngine = selects.Single(c => c.Items.OfType<KeyValuePair<string,string>>().Any(p=>p.Key=="windows"));
+                            var ocrLanguage = selects.Single(c => c.Items.OfType<KeyValuePair<string,string>>().Any(p=>p.Value.Contains("跟随原文语言")));
+                            Ui.Select(ocrEngine,"local");
+                            Check(!ocrLanguage.Enabled,"local OCR uses its own multilingual recognizer");
+                            Ui.Select(ocrEngine,"windows");
+                            Check(ocrLanguage.Enabled,"Windows OCR language selector restored");
                             var closeAction = selects.Single(c => c.Items.OfType<KeyValuePair<string,string>>().Any(p => p.Key=="tray"));
                             Check(Ui.Value(closeAction)=="exit","settings show the default close action");
                             Ui.Select(closeAction,"tray");
                             var models = selects.Single(c => c.Items.OfType<KeyValuePair<string,string>>().Any(p => p.Key==Config.M2M));
+                            var grid = (TableLayoutPanel)provider.Parent;
+                            var source = (ComboBox)grid.GetControlFromPosition(1,1);
+                            var target = (ComboBox)grid.GetControlFromPosition(1,2);
                             Check(models.Visible && Ui.Value(models)==cfg.LocalModel,"selected local model shown in settings");
                             Check(!Descendants(settings).OfType<Button>().Single(b => b.Text=="测试连接").Visible,"offline settings hide the API test");
                             var boxes = Descendants(settings).OfType<CheckBox>().ToList();
@@ -313,8 +391,19 @@ namespace ScreenLingo {
                             await CheckConnectionButton(settings,true,true);
                             Check(chosen == null && cfg.Provider=="local","testing draft credentials does not apply settings");
                             Ui.Select(provider,"local");
+                            Check(!source.Enabled && !target.Enabled && Ui.Value(source)=="EN" && Ui.Value(target)=="ZH-HANS",
+                                "OPUS shows its fixed language pair");
+                            Ui.Select(models,Config.M2M); Ui.Select(source,"JA"); Ui.Select(target,"EN");
+                            Ui.Select(models,Config.Opus); Ui.Select(models,Config.M2M);
+                            Check(source.Enabled && target.Enabled && Ui.Value(source)=="JA" && Ui.Value(target)=="EN",
+                                "M2M restores the chosen languages after browsing OPUS");
+                            bool localOcrInstalled = File.Exists(Path.Combine(Config.Root,"models","pp-ocrv5-mobile","ch_PP-OCRv5_rec_mobile.onnx")) &&
+                                File.Exists(Path.Combine(Config.Root,"models","pp-ocrv5-mobile","ch_PP-OCRv5_det_mobile.onnx"));
+                            if (localOcrInstalled) Ui.Select(ocrEngine,"local");
                             Descendants(settings).OfType<Button>().Single(b => b.Text=="保存").PerformClick();
-                            Check(chosen != null && chosen.LocalModel==Config.Opus,"settings save local model selection");
+                            Check(chosen != null && chosen.LocalModel==Config.M2M && chosen.SourceLanguage=="JA" && chosen.Target=="EN",
+                                "settings save both translation languages and the selected model");
+                            Check(chosen.UseLocalOcr==localOcrInstalled,"save the selected OCR engine");
                             Check(chosen.CloseToTray && !cfg.CloseToTray,"saving applies the selected close action to the new configuration");
                             Check(chosen.CaptureSubtitles!=cfg.CaptureSubtitles && chosen.SkipTargetLanguage!=cfg.SkipTargetLanguage,
                                 "saved capture and language preferences");

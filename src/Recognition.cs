@@ -17,6 +17,10 @@ namespace ScreenLingo {
         public string Text;
         public Rectangle Bounds;
         public Color Color;
+        public Color Paper;
+        public bool WholeLine;
+        public int RowHeight;
+        public bool Paragraph;
         public bool SkipTranslation;
         public SourceFont SourceFont;
     }
@@ -59,7 +63,7 @@ namespace ScreenLingo {
         }
         // Estimate ink from a quantized histogram over actual OCR words, so inter-word
         // artwork and large empty spaces do not dominate the foreground estimate.
-        public Color Ink(IEnumerable<Rectangle> words) {
+        public Color Ink(IEnumerable<Rectangle> words, out Color paper) {
             var bins = new Dictionary<int,int>();
             foreach (var word in words) {
                 var box = Rectangle.Intersect(new Rectangle(0,0,Width,Height), word);
@@ -71,8 +75,11 @@ namespace ScreenLingo {
                         int n; bins.TryGetValue(key, out n); bins[key] = n + 1;
                     }
             }
-            if (bins.Count < 2) return Color.White;
+            paper = Color.White;
+            if (bins.Count == 0) return Color.Black;
             int background = bins.OrderByDescending(b => b.Value).First().Key;
+            paper = Color.FromArgb(((background >> 8) & 15)*17, ((background >> 4)&15)*17, (background&15)*17);
+            if (bins.Count == 1) return Color.White;
             int foreground = bins.OrderByDescending(b => Math.Sqrt(b.Value) * Distance(b.Key, background)).First().Key;
             return Color.FromArgb(((foreground >> 8) & 15)*17, ((foreground >> 4)&15)*17, (foreground&15)*17);
         }
@@ -82,8 +89,16 @@ namespace ScreenLingo {
         }
     }
     internal static class Recognition {
-        public static OcrEngine Engine(string tag) {
+        public static OcrEngine Engine(string tag, string sourceLanguage = null) {
             var installed = OcrEngine.AvailableRecognizerLanguages;
+            if (String.IsNullOrEmpty(tag) && !String.IsNullOrEmpty(sourceLanguage)) {
+                var requested = OcrEngine.TryCreateFromLanguage(new Language(sourceLanguage));
+                if (requested != null) return requested;
+                // The existing recognizer fallback can also read Latin English text.
+                if (sourceLanguage != "EN")
+                    throw new InvalidOperationException("请在 Windows 语言设置中安装 " + sourceLanguage +
+                        " 的 OCR 组件，或在「字幕与识别 → 原文 OCR」选择已安装的识别器。");
+            }
             Language lang = String.IsNullOrEmpty(tag) ?
                 installed.FirstOrDefault(l => l.LanguageTag.StartsWith("en", StringComparison.OrdinalIgnoreCase)) ??
                 installed.FirstOrDefault() : new Language(tag);
@@ -150,16 +165,39 @@ namespace ScreenLingo {
                 words.Add(new WordBox { Start = text.Length, End = text.Length+s.Length, Bounds = word.Bounds });
                 text.Append(s);
             }
-            string whole = text.ToString();
+            AddSegments(lines,text.ToString(),words,frame,sampleColor,target);
+        }
+        public static void AddLocalLine(List<Line> lines, LocalOcr.Region region, Frame frame, bool color, TargetLanguage target) {
+            var words = new List<WordBox>();
+            int offset = 0;
+            foreach (var part in region.parts) {
+                int start = region.text.IndexOf(part.text,offset,StringComparison.Ordinal);
+                if (start < 0 || !String.IsNullOrWhiteSpace(region.text.Substring(offset,start-offset))) break;
+                offset = start + part.text.Length;
+                words.Add(new WordBox { Start = start, End = offset, Bounds = part.Rectangle() });
+            }
+            if (words.Count == 0 || !String.IsNullOrWhiteSpace(region.text.Substring(offset))) {
+                words.Clear();
+                words.Add(new WordBox { Start = 0, End = region.text.Length, Bounds = region.Rectangle() });
+            }
+            AddSegments(lines,region.text,words,frame,color,target,region.Rectangle());
+        }
+        static void AddSegments(List<Line> lines, string whole, List<WordBox> words, Frame frame, bool sampleColor, TargetLanguage target,
+                Rectangle? detectedBounds = null) {
             foreach (var span in TextFilter.Split(whole,target)) {
                 string part = whole.Substring(span.Start,span.End-span.Start).Trim();
                 if (part.Length == 0) continue;
                 var boxes = words.Where(w => w.End > span.Start && w.Start < span.End).Select(w => w.Bounds).ToList();
                 var rect = boxes.Aggregate(Rectangle.Union);
-                lines.Add(new Line { Text = part, SkipTranslation = span.Skip,
+                bool wholeLine = span.Start==0 && span.End==whole.Length;
+                if (wholeLine && detectedBounds.HasValue) rect = Rectangle.Union(rect,detectedBounds.Value);
+                Color paper = Color.White;
+                var ink = span.Skip ? Color.White : frame.Ink(boxes,out paper);
+                lines.Add(new Line { Text = part, SkipTranslation = span.Skip, Paper = paper,
+                    RowHeight = (int)Math.Ceiling(rect.Height*frame.ScaleY), WholeLine = wholeLine,
                     Bounds = Rectangle.FromLTRB((int)(rect.Left*frame.ScaleX),(int)(rect.Top*frame.ScaleY),
                         (int)Math.Ceiling(rect.Right*frame.ScaleX),(int)Math.Ceiling(rect.Bottom*frame.ScaleY)),
-                    Color = sampleColor && !span.Skip ? frame.Ink(boxes) : Color.White });
+                    Color = sampleColor ? ink : Color.White });
             }
         }
         static bool IsCjk(char c) {

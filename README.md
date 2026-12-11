@@ -1,6 +1,6 @@
 # ScreenLingo 屏译
 
-ScreenLingo 把屏幕上的英文识别并翻译为简体中文。Windows 版可持续识别并在原文旁显示字幕。macOS 和 Linux 测试版由用户手动框选一次，在窗口中显示可复制的原文和译文。
+ScreenLingo 识别并翻译屏幕文字。Windows 版可选择原文语言和目标语言，持续识别并在原文旁显示字幕。macOS 和 Linux 测试版由用户手动框选英文，在窗口中显示可复制的原文和简体中文译文。
 
 ## 下载测试版
 
@@ -21,7 +21,7 @@ Release 附有 `SHA256SUMS.txt`。按需使用 Windows 的 `Get-FileHash 文件�
 | 模型参数 | 模型文件 | 适用场景 |
 | --- | --- | --- |
 | `opus` | OPUS-MT INT8，约 80 MiB | 首次试用，下载小 |
-| `m2m100` | M2M100 418M INT8，约 473 MiB | 使用 M2M100 进行英译简中 |
+| `m2m100` | M2M100 418M INT8，约 473 MiB | Windows 版可切换英译中、日译中等翻译方向 |
 | `all` | 同时安装两者 | 在界面中切换比较 |
 
 **Windows**　安装 Python 时启用 Python 启动器，在 PowerShell 中执行：
@@ -77,15 +77,23 @@ sh setup-local.sh opus
 
 | 方式 | 设置 | 语言 |
 | --- | --- | --- |
-| 本地模型 | 默认使用 M2M100 418M，可在「设置 → 翻译引擎 → 本地模型」切换到轻量 OPUS-MT | 英语 → 简体中文 |
-| DeepL | 填入 API 密钥。Free 使用默认地址，Pro 使用 `https://api.deepl.com/v2/translate` | 选择目标语言，也可填写服务支持的语言代码 |
-| 大模型 API | 填入完整的 Chat Completions 接口地址、模型名和服务需要的密钥 | 选择或输入目标语言 |
+| 本地模型 | 在「设置 → 翻译引擎」选择模型、原文语言和目标语言 | M2M100 支持日语、英语、中文等语言互译。轻量 OPUS-MT 仅支持英语 → 简体中文 |
+| DeepL | 填入 API 密钥。Free 使用默认地址，Pro 使用 `https://api.deepl.com/v2/translate` | 原文可自动识别或手动选择，目标语言可选或填写服务支持的代码 |
+| 大模型 API | 填入完整的 Chat Completions 接口地址、模型名和服务需要的密钥 | 原文可自动识别或手动选择，目标语言可选或输入 |
 
 选择 DeepL 或大模型 API 后，可点击「测试连接」。屏译会用当前填写的参数发送一条固定的测试文本 `Hello`，并在按钮旁显示结果。点击「保存」后，这套配置才会用于屏幕翻译。
 
-OCR 使用 Windows 已安装的识别器。可在「设置 → 字幕与识别」选择原文识别语言。识别其他文字体系时，请先在 Windows 的「语言和区域」安装相应语言的 OCR 组件，再重启屏译。本机的中文识别器已通过英文画面测试。
+日译简中时，在「设置 → 翻译引擎」选择 M2M100，把「原文语言」设为「日语」、「目标语言」设为「简体中文」。要切回英译中，把原文改为「英语」即可。
 
-本地模式优先按离线 CLDR 地区名称表翻译独立的国家或地区标签，例如 `United Kingdom` →「英国」。包含国名的完整句子交给模型翻译。
+「设置 → 字幕与识别 → OCR 引擎」提供两种选择。Windows OCR 使用系统已安装的识别器，日语需要在 Windows「语言和区域」安装对应的 OCR 组件。「原文 OCR」默认跟随原文语言，也可手动指定系统识别器。
+
+PP-OCRv5 mobile 在 CPU 上离线识别屏幕中的日文、英文和中文，适合横排正向文字。首次在程序目录运行以下命令，再到「OCR 引擎」选择「PP-OCRv5 mobile」并保存。检测和识别权重约 20.5 MiB，位于 `models/pp-ocrv5-mobile/`。推理依赖安装在项目 Python 环境中。该模型也可独立读取图片，例如 `.\.venv\Scripts\python.exe local\ocr.py screenshot.png`。[RapidOCR 模型说明](https://rapidai.github.io/RapidOCRDocs/main/en/model_list/)
+
+```powershell
+powershell -ExecutionPolicy Bypass -File .\setup-local.ps1 -Model ocr
+```
+
+本地英译简中会识别独立的地区名称、常见网页菜单和隐私按钮，例如 `United Kingdom` →「英国」、`Sign in` →「登录」。BBC 等媒体名称保留原文。英文正文会尝试合并同栏的折行，本地英译中模型按句翻译，再将译文放回对应段落。
 
 「设置 → 翻译引擎 → 跳过已是目标语言的文字」默认开启，对三种引擎生效。目标是中文时，简繁中文都跳过，例如「设置 Settings」只送译 `Settings`。语言判断在本机进行，结合文字体系、常见界面用词和 Windows 语言检测。对于多种语言共用的短词或仅含汉字的日语，判断可能存在歧义；明确指定日语 OCR 可帮助保留待译的日文汉字。[Windows 本地语言检测](https://learn.microsoft.com/en-us/windows/win32/intl/microsoft-language-detection)
 
@@ -95,11 +103,11 @@ OCR 使用 Windows 已安装的识别器。可在「设置 → 字幕与识别�
 
 ### 字幕位置与字形
 
-自动布局优先把译文放在对应原文下方，并避让其他文字及已绘制字幕。即使选框紧贴原文，也可在选框外显示译文。可改为固定下方、上方或右侧，并设置水平和垂直偏移。
+自动布局把独立字幕放在原文附近。默认偏移下，紧挨的菜单、折行段落或下方空间拥挤的文字会在原文字框内显示中文，底色取自原文。阅读密集网页时，可在「设置 → 字幕与识别 → 译文位置」选择「原位显示（适合网页）」。也可选固定下方、上方或右侧并调整偏移。
 
 字色取自原文字形像素，默认字号按 OCR 行高估算。应用控件若提供字体信息，屏译会尝试沿用字体、粗体和斜体。视频、图片及缺少目标字符的字体使用设置中的默认译文字体。
 
-「设置 → 字幕与识别 → 截图和录屏包含译文」默认关闭。关闭时，屏译请求 Windows 在屏幕捕获中排除字幕层。开启并保存后，整屏或区域截图、录屏可以包含字幕。屏译会在自己的 OCR 图像副本里清除刚画出的字幕笔画，采样时字幕持续显示。只录制其他应用单个窗口的工具，仍可能只得到该窗口本身。[Windows 窗口捕获说明](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-setwindowdisplayaffinity)
+「设置 → 字幕与识别 → 截图和录屏包含译文」默认关闭。关闭时，屏译请求 Windows 在屏幕捕获中排除字幕层。开启并保存后，整屏或区域截图、录屏可以包含字幕。屏译会在自己的 OCR 图像副本里清除字幕笔画。使用原位字幕时，屏译会在采样瞬间排除字幕层，读取底下的最新原文。只录制其他应用单个窗口的工具，仍可能只得到该窗口本身。[Windows 窗口捕获说明](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-setwindowdisplayaffinity)
 
 ## 从源码构建
 
@@ -122,3 +130,5 @@ powershell -ExecutionPolicy Bypass -File .\build.ps1 -Verification
 ```
 
 第一组测试执行真实 OCR 和本地模型推理，并用回环 HTTP 服务检查两种云端接口。第二组在交互式桌面上短暂打开测试窗，检查捕获、字幕、焦点、穿透、选区编辑及全局快捷键。
+
+安装 PP-OCRv5 mobile 后，可运行 `.\ScreenLingo.Verify.exe --local-ocr` 验证日英混排、字幕坐标和空白画面的处理。

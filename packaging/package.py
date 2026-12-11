@@ -34,7 +34,7 @@ def build(target):
         run("powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", "build.ps1")
         run("powershell", "-NoProfile", "-Command",
             "if ((Get-Item ScreenLingo.exe).VersionInfo.ProductVersion -ne '" + VERSION + "') { exit 1 }")
-        files = ["ScreenLingo.exe", "setup-local.ps1", "local/translate.py"]
+        files = ["ScreenLingo.exe", "setup-local.ps1", "local/translate.py", "local/ocr.py", "local/install_ocr.py"]
     else:
         import tkinter  # The frozen interface uses the build interpreter's Tcl/Tk.
         run(sys.executable, "-m", "pip", "install", "pyinstaller==6.16.0")

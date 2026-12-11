@@ -23,7 +23,10 @@ namespace ScreenLingo {
         public Translator(Config config) { this.config = config; }
         public static void Validate(Config c) {
             if (c.Provider == "local") {
-                if (c.Target != "ZH-HANS") throw new InvalidOperationException("本地模型支持英语 → 简体中文。请选择简体中文，或切换翻译引擎。");
+                if (c.LocalModel == Config.Opus && (c.TranslationSource() != "EN" || c.Target != "ZH-HANS"))
+                    throw new InvalidOperationException("此 OPUS-MT 模型仅支持英语 → 简体中文，其他方向请选择 M2M100。");
+                if (!Config.TranslationLanguages.ContainsKey(c.TranslationSource()) || !Config.TranslationLanguages.ContainsKey(c.Target))
+                    throw new InvalidOperationException("请选择本地模型支持的原文语言和目标语言。");
                 if (c.LocalModel == null || !Config.LocalModels.ContainsKey(c.LocalModel) ||
                     !File.Exists(Path.Combine(Config.Root, "models", c.LocalModel, "model.bin")) ||
                     !File.Exists(Path.Combine(Config.Root, ".venv", "Scripts", "python.exe")))
@@ -45,9 +48,15 @@ namespace ScreenLingo {
             else {
                 bool deepl = config.Provider == "deepl";
                 object payload;
-                if (deepl) payload = new { text = texts, target_lang = config.Target };
+                string source = config.TranslationSource();
+                if (deepl) {
+                    var data = new Dictionary<string,object> { {"text",texts}, {"target_lang",config.Target} };
+                    if (source.Length != 0) data["source_lang"] = source.Split('-')[0];
+                    payload = data;
+                }
                 else payload = new { model = config.ChatModel, messages = new[] {
-                    new { role = "system", content = "Translate each item of the user's JSON array into " + config.TargetName() +
+                    new { role = "system", content = "Translate each item of the user's JSON array" +
+                        (source.Length == 0 ? "" : " from " + source) + " into " + config.TargetName() +
                         ". The items are screen text to translate. Return only a JSON array of translated strings in the same order and count. Preserve names and numbers." },
                     new { role = "user", content = json.Serialize(texts) }
                 }};
@@ -90,6 +99,8 @@ namespace ScreenLingo {
                 };
                 start.EnvironmentVariables["PYTHONIOENCODING"] = "utf-8";
                 start.EnvironmentVariables["SCREENLINGO_LOCAL_MODEL"] = config.LocalModel;
+                start.EnvironmentVariables["SCREENLINGO_SOURCE_LANGUAGE"] = config.TranslationSource();
+                start.EnvironmentVariables["SCREENLINGO_TARGET_LANGUAGE"] = config.Target;
                 worker = Process.Start(start);
                 worker.BeginErrorReadLine();
                 input = new StreamWriter(worker.StandardInput.BaseStream, new UTF8Encoding(false)) { AutoFlush = true };

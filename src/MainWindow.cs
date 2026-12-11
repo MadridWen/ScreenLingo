@@ -76,7 +76,10 @@ namespace ScreenLingo {
             full.Checked = config.FullScreen; custom.Checked = !config.FullScreen;
             region.Text = config.Area == null || config.Area.Length != 4 ? "尚未选择" : String.Format("{0} × {1}  ·  ({2}, {3})",config.Area[2],config.Area[3],config.Area[0],config.Area[1]);
             edit.Text = config.Area == null ? "框选区域" : "调整选区";
-            engine.Text = config.ProviderName() + "   →   " + config.TargetName();
+            string source = config.TranslationSource();
+            string name;
+            if (!Config.TranslationLanguages.TryGetValue(source,out name)) name = source.Length == 0 ? "自动识别" : source;
+            engine.Text = config.ProviderName() + "   " + name + " → " + config.TargetName();
             shortcut.Text = String.IsNullOrEmpty(config.ToggleKey) ? "从任务栏控制台或托盘菜单开始 / 暂停" :
                 config.ToggleKey + "  开始 / 暂停     ·     从任务栏调整选区";
             start.Text = trayToggle.Text = session == null ? "开始翻译" : "暂停翻译";
@@ -157,7 +160,9 @@ namespace ScreenLingo {
             if (area.Width < 12 || area.Height < 12) { EditArea(); return; }
             Session next = null;
             try {
-                Translator.Validate(config); Recognition.Engine(config.OcrLanguage);
+                Translator.Validate(config);
+                if (config.UseLocalOcr) LocalOcr.Validate();
+                else Recognition.Engine(config.OcrLanguage,config.SourceLanguage);
                 next = new Session(config,area,overlay,SetStatus); session = next;
                 SetStatus("等待画面文字"); Sync(); WindowState = FormWindowState.Minimized;
                 await next.Run();

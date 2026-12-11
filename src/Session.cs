@@ -37,23 +37,30 @@ namespace ScreenLingo {
         public async Task Run() {
             var token = stop.Token;
             Exception failure = null;
+            var localOcr = config.UseLocalOcr ? new LocalOcr() : null;
             try {
-                var engine = Recognition.Engine(config.OcrLanguage);
-                var target = config.SkipTargetLanguage ? new TargetLanguage(config.Target,config.OcrLanguage) : null;
+                var engine = localOcr == null ? Recognition.Engine(config.OcrLanguage,config.SourceLanguage) : null;
+                var hint = String.IsNullOrEmpty(config.SourceLanguage) && localOcr == null ? config.OcrLanguage : config.SourceLanguage;
+                var target = config.SkipTargetLanguage ? new TargetLanguage(config.Target,hint) : null;
                 Frame previous = null;
                 while (!token.IsCancellationRequested) {
                     var mask = overlay.VisibleMask;
-                    bool hidden = overlay.Displayed && !overlay.CaptureExcluded && mask == null;
+                    bool privateCapture = overlay.Displayed && overlay.CoversSource && config.CaptureSubtitles;
+                    bool hidden = !privateCapture && overlay.Displayed && !overlay.CaptureExcluded && mask == null;
                     if (hidden) { overlay.Dismiss(); Native.DwmFlush(); }
                     if (mask != null) Native.DwmFlush();
                     capturing = true;
-                    Frame current = await Task.Run(() => Frame.Capture(area,mask),token);
+                    Frame current = privateCapture ? overlay.CaptureBehindCaptions(area) :
+                        await Task.Run(() => Frame.Capture(area,mask),token);
                     capturing = false;
                     token.ThrowIfCancellationRequested();
                     if (hidden || deferredDraw) { deferredDraw = false; Render(); }
                     if (!current.SameImage(previous)) {
-                        var found = await Task.Run(() => Recognition.Read(engine,current,config.MatchColor,target),token);
+                        var found = localOcr == null ?
+                            await Task.Run(() => Recognition.Read(engine,current,config.MatchColor,target),token) :
+                            await Task.Run(() => localOcr.Read(current,config.MatchColor,target,token),token);
                         token.ThrowIfCancellationRequested();
+                        if (config.TranslationSource()=="EN" || config.TranslationSource()=="") found = Paragraphs.Join(found);
                         previous = current;
                         if (!SameLines(found,latest)) { latest = found; Render(); }
                     }
@@ -63,6 +70,7 @@ namespace ScreenLingo {
                     await Task.Delay(Math.Max(250,config.Interval),token);
                 }
             } catch (Exception ex) { failure = ex; }
+            finally { if (localOcr != null) localOcr.Dispose(); }
             stop.Cancel();
             try { await translating; } finally { translator.Dispose(); stop.Dispose(); }
             if (failure != null) System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(failure).Throw();
@@ -70,7 +78,8 @@ namespace ScreenLingo {
         static bool SameLines(IList<Line> a, IList<Line> b) {
             if (a.Count != b.Count) return false;
             for (int i=0;i<a.Count;i++)
-                if (a[i].Text != b[i].Text || a[i].Bounds != b[i].Bounds || a[i].Color != b[i].Color ||
+                if (a[i].Text != b[i].Text || a[i].Bounds != b[i].Bounds || a[i].Color != b[i].Color || a[i].Paper != b[i].Paper ||
+                    a[i].Paragraph != b[i].Paragraph || a[i].RowHeight != b[i].RowHeight ||
                     a[i].SkipTranslation != b[i].SkipTranslation) return false;
             return true;
         }
@@ -92,8 +101,7 @@ namespace ScreenLingo {
             if (found.Values.Any(f => f != null)) Render();
         }
         bool Eligible(string text) {
-            if (config.Provider != "local") return text.Any(Char.IsLetter);
-            // The installed bilingual model expects English as input.
+            if (config.Provider != "local" || config.TranslationSource() != "EN") return text.Any(Char.IsLetter);
             return text.Any(c => (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z'));
         }
         async Task FillCache(CancellationToken token) {

@@ -24,11 +24,18 @@ namespace ScreenLingo {
         }
         public static ComboBox Choices(Dictionary<string,string> values, string current) {
             var c = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, IntegralHeight = false, MaxDropDownItems = 12 };
+            FillChoices(c,values,current);
+            return c;
+        }
+        public static void FillChoices(ComboBox c, Dictionary<string,string> values, string current) {
+            c.Items.Clear();
             c.DisplayMember = "Value";
             foreach (var pair in values) c.Items.Add(pair);
             Select(c,current);
-            if (c.SelectedIndex < 0) c.SelectedIndex = 0;
-            return c;
+            if (c.SelectedIndex < 0) {
+                if (c.DropDownStyle == ComboBoxStyle.DropDown && !String.IsNullOrEmpty(current)) c.Text = current;
+                else c.SelectedIndex = 0;
+            }
         }
         public static string Value(ComboBox c) { return ((KeyValuePair<string,string>)c.SelectedItem).Key; }
         public static void Select(ComboBox c, string key) {
@@ -38,7 +45,8 @@ namespace ScreenLingo {
     internal class Settings : Form {
         readonly Config result;
         readonly Func<Config,string> apply;
-        readonly ComboBox provider, localModel, target, ocr, placement, font, closeAction;
+        readonly ComboBox provider, localModel, source, target, ocrEngine, ocr, placement, font, closeAction;
+        string languageMode, preferredSource, preferredTarget, shownSource, shownTarget;
         readonly TextBox deepUrl, deepKey, chatUrl, chatKey, chatModel, toggleKey, panelKey;
         readonly NumericUpDown interval, px, dx, dy;
         readonly CheckBox color, matchFont, captureSubtitles, skipTarget;
@@ -65,9 +73,11 @@ namespace ScreenLingo {
             var table = Grid(enginePage);
             provider = Ui.Choices(new Dictionary<string,string> {{"local","本地模型 · 离线"},{"deepl","DeepL 翻译 API"},{"chat","大模型 API · OpenAI 兼容"}},original.Provider);
             Row(table,"翻译方式",provider);
-            target = Ui.Choices(Config.Languages,original.Target);
-            target.DropDownStyle = ComboBoxStyle.DropDown;
-            if (!Config.Languages.ContainsKey(original.Target)) target.Text = original.Target;
+            preferredSource = original.SourceLanguage;
+            preferredTarget = original.Target ?? "ZH-HANS";
+            source = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList };
+            target = new ComboBox();
+            Row(table,"原文语言",source);
             Row(table,"目标语言",target);
             skipTarget = new CheckBox { Text = "跳过已是目标语言的文字", Checked = original.SkipTargetLanguage, AutoSize = true };
             Row(table,"翻译过滤",skipTarget);
@@ -75,7 +85,6 @@ namespace ScreenLingo {
             localForm = Grid(engines);
             localModel = Ui.Choices(Config.LocalModels,original.LocalModel);
             Row(localForm,"本地模型",localModel);
-            Row(localForm,"翻译方向",Ui.Label("英语 → 简体中文",10,Ui.Muted,false));
             deepForm = Grid(engines); chatForm = Grid(engines);
             deepUrl = Field(deepForm,"接口地址",original.DeepLUrl,false);
             deepKey = Field(deepForm,"API 密钥",Config.Unseal(original.DeepLSecret),true);
@@ -86,20 +95,29 @@ namespace ScreenLingo {
             testConnection.Click += TestConnection;
             connectionRow.Controls.Add(connectionStatus); connectionRow.Controls.Add(testConnection);
             enginePage.Controls.Add(connectionRow);
-            foreach (Control field in new Control[]{target,deepUrl,deepKey,chatUrl,chatKey,chatModel})
+            foreach (Control field in new Control[]{source,target,deepUrl,deepKey,chatUrl,chatKey,chatModel})
                 field.TextChanged += delegate { ResetConnectionTest(); };
             provider.SelectedIndexChanged += delegate { ShowProvider(); };
+            localModel.SelectedIndexChanged += delegate { ShowProvider(); };
             var style = Grid(stylePage);
             captureSubtitles = new CheckBox { Text = "截图和录屏包含译文", Checked = original.CaptureSubtitles, AutoSize = true };
             Row(style,"屏幕捕获",captureSubtitles);
-            var langs = new Dictionary<string,string> {{"","使用已安装的识别器（优先英语）"}};
+            ocrEngine = Ui.Choices(new Dictionary<string,string> {
+                {"windows","Windows OCR"}, {"local","PP-OCRv5 mobile · 本地模型（中 / 日 / 英）"}
+            },original.UseLocalOcr ? "local" : "windows");
+            Row(style,"OCR 引擎",ocrEngine);
+            var langs = new Dictionary<string,string> {{"","跟随原文语言（默认优先英语）"}};
             foreach (var l in OcrEngine.AvailableRecognizerLanguages) langs[l.LanguageTag] = l.NativeName + " · " + l.LanguageTag;
             ocr = Ui.Choices(langs,original.OcrLanguage); Row(style,"原文 OCR",ocr);
+            ocr.Enabled = !original.UseLocalOcr;
+            ocrEngine.SelectedIndexChanged += delegate { ocr.Enabled = Ui.Value(ocrEngine) == "windows"; };
             interval = Number(style,"采样间隔（毫秒）",250,10000,original.Interval);
-            placement = Ui.Choices(new Dictionary<string,string>{{"auto","自动避让 · 优先原文下方"},{"below","原文下方"},{"above","原文上方"},{"right","原文右侧"}},original.Placement);
+            placement = Ui.Choices(new Dictionary<string,string>{{"auto","自动 · 拥挤时原位显示"},{"inline","原位显示（适合网页）"},{"below","原文下方"},{"above","原文上方"},{"right","原文右侧"}},original.Placement);
             Row(style,"译文位置",placement);
             dx = Number(style,"水平偏移（像素）",-2000,2000,original.OffsetX);
             dy = Number(style,"垂直偏移（像素）",-2000,2000,original.OffsetY);
+            dx.Enabled = dy.Enabled = Ui.Value(placement)!="inline";
+            placement.SelectedIndexChanged += delegate { dx.Enabled = dy.Enabled = Ui.Value(placement)!="inline"; };
             font = new ComboBox { DropDownStyle = ComboBoxStyle.DropDown };
             using (var families = new System.Drawing.Text.InstalledFontCollection())
                 foreach (var f in families.Families) font.Items.Add(f.Name);
@@ -147,14 +165,39 @@ namespace ScreenLingo {
             ResetConnectionTest();
             connectionRow.Visible = mode != "local";
             localForm.Visible = mode == "local"; deepForm.Visible = mode == "deepl"; chatForm.Visible = mode == "chat";
-            if (mode == "local") Ui.Select(target,"ZH-HANS");
-            target.Enabled = mode != "local";
+            SetLanguageMode(mode == "local" ? Ui.Value(localModel) : "online");
+        }
+        string TargetValue() {
+            return target.SelectedItem != null && target.Text == ((KeyValuePair<string,string>)target.SelectedItem).Value ?
+                Ui.Value(target) : target.Text.Trim();
+        }
+        void SetLanguageMode(string mode) {
+            if (languageMode == mode) return;
+            if (languageMode != null && languageMode != Config.Opus) {
+                if (Ui.Value(source) != shownSource) preferredSource = Ui.Value(source);
+                if (TargetValue() != shownTarget) preferredTarget = TargetValue();
+            }
+            languageMode = mode;
+            bool online = mode == "online", fixedPair = mode == Config.Opus;
+            var sources = new Dictionary<string,string>();
+            if (online) sources.Add("","自动识别");
+            foreach (var language in Config.TranslationLanguages) sources.Add(language.Key,language.Value);
+            Ui.FillChoices(source,sources,fixedPair ? "EN" : preferredSource ?? "");
+            target.DropDownStyle = online ? ComboBoxStyle.DropDown : ComboBoxStyle.DropDownList;
+            string code = preferredTarget;
+            if (!online && !Config.TranslationLanguages.ContainsKey(code)) {
+                code = code.Split('-')[0].ToUpperInvariant();
+                if (!Config.TranslationLanguages.ContainsKey(code)) code = "ZH-HANS";
+            }
+            Ui.FillChoices(target,online ? Config.Languages : Config.TranslationLanguages,fixedPair ? "ZH-HANS" : code);
+            shownSource = Ui.Value(source); shownTarget = TargetValue();
+            source.Enabled = target.Enabled = !fixedPair;
         }
         void ReadEngineSettings(Config settings) {
             settings.Provider = Ui.Value(provider);
             settings.LocalModel = Ui.Value(localModel);
-            settings.Target = target.SelectedItem != null && target.Text == ((KeyValuePair<string,string>)target.SelectedItem).Value ?
-                Ui.Value(target) : target.Text.Trim();
+            settings.SourceLanguage = Ui.Value(source);
+            settings.Target = TargetValue();
             if (settings.Target.Length == 0) throw new InvalidOperationException("请输入目标语言或语言代码。");
             settings.DeepLUrl = deepUrl.Text.Trim(); settings.DeepLSecret = Config.Seal(deepKey.Text.Trim());
             settings.ChatUrl = chatUrl.Text.Trim(); settings.ChatSecret = Config.Seal(chatKey.Text.Trim()); settings.ChatModel = chatModel.Text.Trim();
@@ -209,6 +252,8 @@ namespace ScreenLingo {
             try {
                 ReadEngineSettings(result);
                 result.OcrLanguage = Ui.Value(ocr); result.Interval = (int)interval.Value;
+                result.UseLocalOcr = Ui.Value(ocrEngine) == "local";
+                if (result.UseLocalOcr) LocalOcr.Validate();
                 result.Placement = Ui.Value(placement); result.OffsetX = (int)dx.Value; result.OffsetY = (int)dy.Value;
                 result.FontPixels = (int)px.Value; result.MatchColor = color.Checked; result.Typeface = font.Text.Trim();
                 result.MatchFont = matchFont.Checked;
