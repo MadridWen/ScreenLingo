@@ -1,0 +1,68 @@
+name: Build and publish a test release
+on:
+  push:
+    branches: [main]
+    paths: [VERSION]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  package:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-2022
+            platform: windows-x64
+          - os: macos-15
+            platform: macos-arm64
+          - os: ubuntu-24.04
+            platform: linux-x64
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install Linux OCR and test display
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y tesseract-ocr-eng tesseract-ocr scrot xvfb xauth
+      - name: Build the application and verify the archive
+        run: python packaging/package.py ${{ matrix.platform }}
+      - name: Test packaged Linux OCR and translation
+        if: runner.os == 'Linux'
+        run: xvfb-run -a python tests/portable_smoke.py
+      - name: Test packaged macOS OCR and translation
+        if: runner.os == 'macOS'
+        run: python tests/portable_smoke.py
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.platform }}
+          path: build/release/*
+          if-no-files-found: error
+
+  publish:
+    needs: package
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          path: assets
+          merge-multiple: true
+      - name: Publish the three verified packages
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          version=$(tr -d '\r\n' < VERSION)
+          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+-(alpha|beta|rc)\.[0-9]+$ ]]
+          cd assets
+          packages=("ScreenLingo-v$version-windows-x64.zip" "ScreenLingo-v$version-macos-arm64.zip" "ScreenLingo-v$version-linux-x64.tar.gz")
+          sha256sum "${packages[@]}" > SHA256SUMS.txt
+          gh release create "v$version" "${packages[@]}" SHA256SUMS.txt --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --prerelease --latest=false --title "ScreenLingo v$version" --notes-file ../packaging/release-notes.md
