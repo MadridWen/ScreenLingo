@@ -1,0 +1,4 @@
+ctranslate2==4.8.5
+sentencepiece==0.2.1
+Babel==2.18.0
+opencc-python-reimplemented==0.1.7; platform_system != "Windows"

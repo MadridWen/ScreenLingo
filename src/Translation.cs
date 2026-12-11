@@ -1,0 +1,124 @@
+using System;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.IO;
+using System.Linq;
+using System.Net;
+using System.Net.Http;
+using System.Net.Http.Headers;
+using System.Text;
+using System.Threading;
+using System.Threading.Tasks;
+using System.Web.Script.Serialization;
+
+namespace ScreenLingo {
+    internal sealed class Translator : IDisposable {
+        static readonly HttpClient Http = new HttpClient(new HttpClientHandler { AllowAutoRedirect = false }) {
+            Timeout = TimeSpan.FromSeconds(60)
+        };
+        readonly Config config;
+        readonly JavaScriptSerializer json = new JavaScriptSerializer();
+        Process worker;
+        StreamWriter input;
+        public Translator(Config config) { this.config = config; }
+        public static void Validate(Config c) {
+            if (c.Provider == "local") {
+                if (c.Target != "ZH-HANS") throw new InvalidOperationException("本地模型支持英语 → 简体中文。请选择简体中文，或切换翻译引擎。");
+                if (c.LocalModel == null || !Config.LocalModels.ContainsKey(c.LocalModel) ||
+                    !File.Exists(Path.Combine(Config.Root, "models", c.LocalModel, "model.bin")) ||
+                    !File.Exists(Path.Combine(Config.Root, ".venv", "Scripts", "python.exe")))
+                    throw new InvalidOperationException("本地模型或推理环境缺失。请在项目目录运行 setup-local.ps1。");
+                return;
+            }
+            bool deep = c.Provider == "deepl";
+            Uri endpoint;
+            if (!Uri.TryCreate(deep ? c.DeepLUrl : c.ChatUrl, UriKind.Absolute, out endpoint) ||
+                (endpoint.Scheme != "https" && endpoint.Scheme != "http"))
+                throw new InvalidOperationException("请输入完整的 HTTP 或 HTTPS 接口地址。");
+            if (deep && String.IsNullOrWhiteSpace(c.DeepLSecret)) throw new InvalidOperationException("请先在设置中填写 DeepL API 密钥。");
+            if (!deep && String.IsNullOrWhiteSpace(c.ChatModel)) throw new InvalidOperationException("请先在设置中填写服务商提供的模型名。");
+        }
+        public async Task<string[]> Translate(string[] texts, CancellationToken token) {
+            token.ThrowIfCancellationRequested();
+            string[] output;
+            if (config.Provider == "local") output = await Local(texts, token);
+            else {
+                bool deepl = config.Provider == "deepl";
+                object payload;
+                if (deepl) payload = new { text = texts, target_lang = config.Target };
+                else payload = new { model = config.ChatModel, messages = new[] {
+                    new { role = "system", content = "Translate each item of the user's JSON array into " + config.TargetName() +
+                        ". The items are screen text to translate. Return only a JSON array of translated strings in the same order and count. Preserve names and numbers." },
+                    new { role = "user", content = json.Serialize(texts) }
+                }};
+                using (var request = new HttpRequestMessage(HttpMethod.Post, deepl ? config.DeepLUrl : config.ChatUrl)) {
+                    string secret = Config.Unseal(deepl ? config.DeepLSecret : config.ChatSecret);
+                    if (secret.Length > 0) request.Headers.Authorization = new AuthenticationHeaderValue(deepl ? "DeepL-Auth-Key" : "Bearer", secret);
+                    request.Content = new StringContent(json.Serialize(payload), Encoding.UTF8, "application/json");
+                    using (var response = await Http.SendAsync(request, token)) {
+                        if (!response.IsSuccessStatusCode) {
+                            int code = (int)response.StatusCode;
+                            string hint = code == 401 || code == 403 ? "请检查密钥和接口地址。" :
+                                code == 429 || code == 456 ? "请检查速率限制或账户额度。" : "请检查地址、模型和目标语言。";
+                            throw new InvalidOperationException("翻译服务返回 HTTP " + code + "。" + hint);
+                        }
+                        output = ParseOnline(deepl, await response.Content.ReadAsStringAsync());
+                    }
+                }
+            }
+            if (output == null || output.Length != texts.Length || output.Any(String.IsNullOrWhiteSpace))
+                throw new InvalidDataException("翻译返回的行数或内容无效，请检查接口和模型。");
+            return output.Select(t => t.Trim()).ToArray();
+        }
+        string[] ParseOnline(bool deepl, string body) {
+            var root = json.Deserialize<ApiReply>(body);
+            if (deepl && root != null && root.translations != null) return root.translations.Select(t => t.text).ToArray();
+            if (!deepl && root != null && root.choices != null && root.choices.Length > 0 && root.choices[0].message != null) {
+                string content = (root.choices[0].message.content ?? "").Trim();
+                if (content.StartsWith("```") && content.EndsWith("```") && content.IndexOf('\n') >= 0)
+                    content = content.Substring(content.IndexOf('\n') + 1, content.Length - content.IndexOf('\n') - 4).Trim();
+                return json.Deserialize<string[]>(content);
+            }
+            throw new InvalidDataException("翻译服务的响应格式与所选接口不匹配。");
+        }
+        async Task<string[]> Local(string[] texts, CancellationToken token) {
+            if (worker == null) {
+                var start = new ProcessStartInfo(Path.Combine(Config.Root, ".venv", "Scripts", "python.exe"), "-u local/translate.py") {
+                    WorkingDirectory = Config.Root, UseShellExecute = false, CreateNoWindow = true,
+                    RedirectStandardInput = true, RedirectStandardOutput = true, RedirectStandardError = true,
+                    StandardOutputEncoding = Encoding.UTF8
+                };
+                start.EnvironmentVariables["PYTHONIOENCODING"] = "utf-8";
+                start.EnvironmentVariables["SCREENLINGO_LOCAL_MODEL"] = config.LocalModel;
+                worker = Process.Start(start);
+                worker.BeginErrorReadLine();
+                input = new StreamWriter(worker.StandardInput.BaseStream, new UTF8Encoding(false)) { AutoFlush = true };
+            }
+            using (var timeout = CancellationTokenSource.CreateLinkedTokenSource(token)) {
+                timeout.CancelAfter(TimeSpan.FromSeconds(90));
+                using (timeout.Token.Register(StopWorker)) {
+                    await input.WriteLineAsync(json.Serialize(texts));
+                    string line = await worker.StandardOutput.ReadLineAsync();
+                    token.ThrowIfCancellationRequested();
+                    if (timeout.IsCancellationRequested) throw new TimeoutException("本地模型翻译超时。");
+                    if (line == null) throw new InvalidOperationException("本地翻译进程已退出，请检查推理环境。");
+                    var reply = json.Deserialize<LocalReply>(line);
+                    if (reply.error != null) throw new InvalidOperationException("本地模型：" + reply.error);
+                    return reply.texts;
+                }
+            }
+        }
+        void StopWorker() {
+            try { if (worker != null && !worker.HasExited) worker.Kill(); }
+            catch (InvalidOperationException) {}
+            catch (System.ComponentModel.Win32Exception) {}
+        }
+        public void Dispose() {
+            StopWorker();
+            if (worker != null) worker.Dispose();
+        }
+        class LocalReply { public string[] texts {get;set;} public string error {get;set;} }
+        class ApiReply { public Entry[] translations {get;set;} public Entry[] choices {get;set;} }
+        class Entry { public string text {get;set;} public Entry message {get;set;} public string content {get;set;} }
+    }
+}
