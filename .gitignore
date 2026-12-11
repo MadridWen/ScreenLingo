@@ -1,0 +1,9 @@
+/models/
+/settings.json
+/settings.json.*
+/.venv/
+/ScreenLingo.exe
+/ScreenLingo.Verify.exe
+/build/
+__pycache__/
+*.pyc
