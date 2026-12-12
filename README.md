@@ -4,15 +4,13 @@ ScreenLingo 识别并翻译屏幕文字。Windows 版可选择原文语言和目
 
 ## 下载测试版
 
-> **版本区别**　下表中的 alpha.1 支持 Windows 系统 OCR。PP-OCRv5、网页段落合并、增量识别和以下性能改进需要从当前主分支构建。使用 alpha.1 时请参考[该版安装说明](https://github.com/MadridWen/ScreenLingo/blob/v0.1.0-alpha.1/README.md)，其安装脚本不接受 `-Model ocr`。
-
-从 **Assets** 中下载对应的程序包，完整解压到当前用户可写的目录。首个测试版为 [v0.1.0-alpha.1](https://github.com/MadridWen/ScreenLingo/releases/tag/v0.1.0-alpha.1)。
+从 **Assets** 中下载对应的程序包，完整解压到当前用户可写的目录。当前测试版为 [v0.1.0-alpha.2](https://github.com/MadridWen/ScreenLingo/releases/tag/v0.1.0-alpha.2)。
 
 | 系统 | 下载文件 | 启动方式 |
 | --- | --- | --- |
-| Windows 10（2004 或更新）或 11，x64 | `ScreenLingo-v0.1.0-alpha.1-windows-x64.zip` | 双击 `ScreenLingo.exe` |
-| macOS 15 或更新，Apple 芯片 | `ScreenLingo-v0.1.0-alpha.1-macos-arm64.zip` | 打开 `ScreenLingo.app` |
-| Ubuntu 24.04，x86-64 | `ScreenLingo-v0.1.0-alpha.1-linux-x64.tar.gz` | 用 `tar -xzf` 解包，在解压目录运行 `./ScreenLingo/ScreenLingo` |
+| Windows 10（2004 或更新）或 11，x64 | `ScreenLingo-v0.1.0-alpha.2-windows-x64.zip` | 双击 `ScreenLingo.exe` |
+| macOS 15 或更新，Apple 芯片 | `ScreenLingo-v0.1.0-alpha.2-macos-arm64.zip` | 打开 `ScreenLingo.app` |
+| Ubuntu 24.04，x86-64 | `ScreenLingo-v0.1.0-alpha.2-linux-x64.tar.gz` | 用 `tar -xzf` 解包，在解压目录运行 `./ScreenLingo/ScreenLingo` |
 
 Release 附有 `SHA256SUMS.txt`。按需使用 Windows 的 `Get-FileHash 文件名`、macOS 的 `shasum -a 256 文件名` 或 Linux 的 `sha256sum 文件名` 核对下载包。
 
@@ -89,7 +87,7 @@ sh setup-local.sh opus
 
 「设置 → 字幕与识别 → OCR 引擎」提供两种选择。Windows OCR 使用系统已安装的识别器，日语需要在 Windows「语言和区域」安装对应的 OCR 组件。「原文 OCR」默认跟随原文语言，也可手动指定系统识别器。
 
-**仅当前源码版**　PP-OCRv5 mobile 在 CPU 上离线识别屏幕中的日文、英文和中文，适合横排正向文字。首次在程序目录运行以下命令，再到「OCR 引擎」选择「PP-OCRv5 mobile」并保存。检测和识别权重约 20.5 MiB，位于 `models/pp-ocrv5-mobile/`。推理依赖安装在项目 Python 环境中。该模型也可独立读取图片，例如 `.\.venv\Scripts\python.exe local\ocr.py screenshot.png`。[RapidOCR 模型说明](https://rapidai.github.io/RapidOCRDocs/main/en/model_list/)
+PP-OCRv5 mobile 在 CPU 上离线识别屏幕中的日文、英文和中文，适合横排正向文字。首次在程序目录运行以下命令，再到「OCR 引擎」选择「PP-OCRv5 mobile」并保存。检测和识别权重约 20.5 MiB，位于 `models/pp-ocrv5-mobile/`。推理依赖安装在项目 Python 环境中。该模型也可独立读取图片，例如 `.\.venv\Scripts\python.exe local\ocr.py screenshot.png`。[RapidOCR 模型说明](https://rapidai.github.io/RapidOCRDocs/main/en/model_list/)
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File .\setup-local.ps1 -Model ocr
