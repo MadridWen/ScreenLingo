@@ -106,6 +106,22 @@ def chinese_script(text, traditional):
     return buffer.value
 
 
+def token_chunks(pieces):
+    """Reserve two model tokens. Prefer punctuation and SentencePiece word boundaries."""
+    start = 0
+    while len(pieces) - start > 510:
+        end = start + 320
+        for i in range(end, start + 159, -1):
+            if pieces[i - 1].endswith((".", "!", "?", ",", ";", "。", "！", "？", "、", "，", "；")):
+                end = i
+                break
+        else:
+            end = next((i for i in range(end, start + 159, -1) if pieces[i].startswith("▁")), end)
+        yield pieces[start:end]
+        start = end
+    yield pieces[start:]
+
+
 def translate_batch(texts, labels, translator, source, target, m2m, source_lang="EN", target_lang="ZH-HANS"):
     output = [lookup_label(text, labels) for text in texts]
     pending = [index for index, value in enumerate(output) if value is None]
@@ -113,20 +129,23 @@ def translate_batch(texts, labels, translator, source, target, m2m, source_lang=
         source_token = f"__{source_lang.split('-')[0].lower()}__" if m2m else ">>cmn_Hans<<"
         target_token = f"__{target_lang.split('-')[0].lower()}__"
         english_to_chinese = source_lang == "EN" and target_token == "__zh__"
-        sentences = [(i, sentence) for i in pending
-                     for sentence in (english_sentences(texts[i]) if english_to_chinese else [texts[i]])]
-        tokens = [[source_token, *source.encode(sentence, out_type=str)[:510], "</s>"]
-                  for _, sentence in sentences]
+        chunks = [(i, part) for i in pending
+                  for sentence in (english_sentences(texts[i]) if english_to_chinese else [texts[i]])
+                  for part in token_chunks(source.encode(sentence, out_type=str))]
+        tokens = [[source_token, *part, "</s>"] for _, part in chunks]
         limit = min(384, max(24, 3 * max(map(len, tokens)) + 12))
         results = translator.translate_batch(tokens, target_prefix=[[target_token] for _ in tokens] if m2m else None,
                                              beam_size=3 if m2m else 4, max_batch_size=8, no_repeat_ngram_size=4,
                                              max_input_length=512, max_decoding_length=limit)
-        for (index, _), item in zip(sentences, results, strict=True):
+        for (index, _), item in zip(chunks, results, strict=True):
             pieces = item.hypotheses[0]
             text = target.decode(pieces[1:] if m2m else pieces)
             if m2m and target_token == "__zh__":
                 text = chinese_script(text, target_lang == "ZH-HANT")
-            output[index] = (output[index] or "") + (chinese_punctuation(text) if english_to_chinese else text)
+            if not text.strip():
+                raise ValueError("Empty translation for a text segment")
+            joiner = " " if output[index] and target_token not in ("__zh__", "__ja__") else ""
+            output[index] = (output[index] or "") + joiner + (chinese_punctuation(text) if english_to_chinese else text)
     return output
 
 
