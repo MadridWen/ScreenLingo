@@ -228,6 +228,8 @@ namespace ScreenLingo {
                     message = "连接成功，已收到测试译文。";
                 } catch (OperationCanceledException) {
                     message = "连接超时，请稍后重试。";
+                } catch (TemporaryFailure ex) {
+                    message = ex.Message + "，请稍后重试。";
                 } catch (HttpRequestException) {
                     message = "连接失败，请检查网络和接口地址。";
                 } catch (InvalidOperationException ex) {

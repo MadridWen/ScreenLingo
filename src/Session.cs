@@ -6,6 +6,12 @@ using System.Threading;
 using System.Threading.Tasks;
 
 namespace ScreenLingo {
+    // Shared only across pauses in the same window. Settings changes replace this object.
+    internal sealed class TranslationCache {
+        public readonly Dictionary<string,string> Entries = new Dictionary<string,string>();
+        public readonly Queue<string> Order = new Queue<string>();
+    }
+
     // UI-thread ownership of the latest OCR geometry and translation cache. A slow
     // response only fills the cache; drawing always consults the most recent frame.
     internal sealed class Session {
@@ -14,8 +20,8 @@ namespace ScreenLingo {
         readonly Overlay overlay;
         readonly Action<string> status;
         readonly CancellationTokenSource stop = new CancellationTokenSource();
-        readonly Dictionary<string,string> cache = new Dictionary<string,string>();
-        readonly Queue<string> order = new Queue<string>();
+        readonly Dictionary<string,string> cache;
+        readonly Queue<string> order;
         readonly Translator translator;
         List<Line> latest = new List<Line>();
         Task translating = Task.FromResult(0);
@@ -23,7 +29,9 @@ namespace ScreenLingo {
         readonly Dictionary<Tuple<string,Rectangle>,SourceFont> knownFonts = new Dictionary<Tuple<string,Rectangle>,SourceFont>();
         Exception translationFailure;
         bool capturing, deferredDraw, panelVisible;
-        public Session(Config config, Rectangle area, Overlay overlay, Action<string> status) {
+        public Session(Config config, Rectangle area, Overlay overlay, Action<string> status, TranslationCache shared = null) {
+            var memory = shared ?? new TranslationCache();
+            cache = memory.Entries; order = memory.Order;
             this.config = config.Copy(); this.area = area; this.overlay = overlay; this.status = status;
             translator = new Translator(this.config);
         }
@@ -42,8 +50,13 @@ namespace ScreenLingo {
                 var engine = localOcr == null ? Recognition.Engine(config.OcrLanguage,config.SourceLanguage) : null;
                 var hint = String.IsNullOrEmpty(config.SourceLanguage) && localOcr == null ? config.OcrLanguage : config.SourceLanguage;
                 var target = config.SkipTargetLanguage ? new TargetLanguage(config.Target,hint) : null;
-                Frame previous = null;
+                var incremental = new IncrementalOcr();
+                Func<Frame,Task<List<Line>>> recognize = frame => localOcr == null ?
+                    Recognition.Read(engine,frame,config.MatchColor,target) :
+                    Task.FromResult(localOcr.Read(frame,config.MatchColor,target,token));
+                var clock = new System.Diagnostics.Stopwatch();
                 while (!token.IsCancellationRequested) {
+                    clock.Restart();
                     var mask = overlay.VisibleMask;
                     bool privateCapture = overlay.Displayed && overlay.CoversSource && config.CaptureSubtitles;
                     bool hidden = !privateCapture && overlay.Displayed && !overlay.CaptureExcluded && mask == null;
@@ -55,19 +68,18 @@ namespace ScreenLingo {
                     capturing = false;
                     token.ThrowIfCancellationRequested();
                     if (hidden || deferredDraw) { deferredDraw = false; Render(); }
-                    if (!current.SameImage(previous)) {
-                        var found = localOcr == null ?
-                            await Task.Run(() => Recognition.Read(engine,current,config.MatchColor,target),token) :
-                            await Task.Run(() => localOcr.Read(current,config.MatchColor,target,token),token);
-                        token.ThrowIfCancellationRequested();
+                    var found = await Task.Run(() => incremental.Read(current,recognize,token),token);
+                    token.ThrowIfCancellationRequested();
+                    if (found != null) {
                         if (config.TranslationSource()=="EN" || config.TranslationSource()=="") found = Paragraphs.Join(found);
-                        previous = current;
                         if (!SameLines(found,latest)) { latest = found; Render(); }
                     }
                     if (translationFailure != null) throw translationFailure;
                     if (translating.IsCompleted) translating = FillCache(token);
                     if (config.MatchFont && probing.IsCompleted) probing = ProbeFonts(token);
-                    await Task.Delay(Math.Max(250,config.Interval),token);
+                    // Measure start to start. A slow OCR pass never creates a backlog of stale frames.
+                    int remaining = (int)Math.Max(0L,Math.Max(250,config.Interval)-clock.ElapsedMilliseconds);
+                    if (remaining > 0) await Task.Delay(remaining,token);
                 }
             } catch (Exception ex) { failure = ex; }
             finally { if (localOcr != null) localOcr.Dispose(); }
@@ -106,12 +118,24 @@ namespace ScreenLingo {
         }
         async Task FillCache(CancellationToken token) {
             try {
+                int retries = 0;
                 while (!token.IsCancellationRequested) {
                     var missing = latest.Where(l => !l.SkipTranslation).Select(l => l.Text)
                         .Where(t => Eligible(t) && !cache.ContainsKey(t)).Distinct().Take(12).ToArray();
                     if (missing.Length == 0) return;
                     status("正在翻译 · " + config.ProviderName());
-                    var output = await translator.Translate(missing,token);
+                    string[] output;
+                    try {
+                        output = await translator.TranslateLive(missing,token);
+                        retries = 0;
+                    } catch (TemporaryFailure ex) {
+                        if (retries >= 3 || ex.Delay.TotalMinutes > 5)
+                            throw new InvalidOperationException(ex.Message + "，请稍后重新开始。",ex);
+                        var delay = TimeSpan.FromSeconds(Math.Max(1 << retries++,Math.Ceiling(ex.Delay.TotalSeconds)));
+                        status(ex.Message + " · " + delay.TotalSeconds + " 秒后重试");
+                        await Task.Delay(delay,token);
+                        continue; // Re-evaluate the newest screen instead of resending stale text.
+                    }
                     token.ThrowIfCancellationRequested();
                     for (int i=0;i<missing.Length;i++) {
                         cache[missing[i]] = TextFilter.CanDisplay(missing[i],output[i]) ? output[i] : missing[i];

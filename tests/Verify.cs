@@ -20,11 +20,55 @@ namespace ScreenLingo {
         static int Main(string[] args) {
             Console.OutputEncoding = new UTF8Encoding(false);
             try {
-                if (args.Contains("--local-ocr")) LocalOcrChecks();
+                if (args.Contains("--offline")) Offline().GetAwaiter().GetResult();
+                else if (args.Contains("--local-ocr")) LocalOcrChecks();
                 else if (args.Contains("--desktop")) Desktop();
                 else Core().GetAwaiter().GetResult();
                 return 0;
             } catch (Exception ex) { Console.Error.WriteLine(ex); return 1; }
+        }
+        static Frame Sample(int change) {
+            var frame = new Frame { Width = 240, Height = 480, ScaleX = 1, ScaleY = 1, Pixels = new byte[240*480*4] };
+            frame.Pixels[240*4*210] = (byte)change;
+            return frame;
+        }
+        static async Task Offline() {
+            ParagraphChecks();
+            var reader = new IncrementalOcr();
+            int calls = 0;
+            Func<Frame,Task<List<Line>>> read = frame => {
+                calls++;
+                var lines = new List<Line>();
+                if (frame.Height == 480) lines.Add(WebRow("unchanged",10,30,100));
+                int pixel = Array.FindIndex(frame.Pixels,b => b != 0);
+                if (pixel >= 0) lines.Add(WebRow("value " + frame.Pixels[pixel],10,pixel/(240*4),120));
+                return Task.FromResult(lines);
+            };
+            var token = CancellationToken.None;
+            var initial = await reader.Read(Sample(1),read,token);
+            Check(initial.Count == 2 && calls == 1,"first frame uses full OCR");
+            var same = await reader.Read(Sample(1),read,token);
+            Check(same == null && calls == 1,"identical pixels avoid OCR");
+            var moved = await reader.Read(Sample(2),read,token);
+            Check(calls == 2 && moved.Count == 2 && moved[0] == initial[0] &&
+                moved[1].Bounds.Top == 210 && moved[1].Text == "value 2","partial OCR keeps unaffected rows and offsets changed rows");
+            var cleared = await reader.Read(Sample(0),read,token);
+            Check(cleared.Count == 1 && cleared[0] == initial[0],"deleted text is removed from a changed strip");
+            for (int i=0;i<10;i++) await reader.Read(Sample(0),read,token);
+            Check(calls == 4,"partial update converges to full verification on a static screen");
+            var edge = await reader.Read(Sample(3),frame => frame.Height == 480 ? read(frame) :
+                Task.FromResult(new List<Line>{WebRow("cut off",0,1,90)}),token);
+            Check(edge.Count == 2 && edge[1].Text == "value 3","crop edge triggers full OCR");
+            var scaled = Sample(4);
+            scaled.ScaleY = 2;
+            var full = await reader.Read(scaled,read,token);
+            Check(full.Count == 2 && full[0] != edge[0],"scaled input always uses whole-frame coordinates");
+            using (var reply = new System.Net.Http.HttpResponseMessage((HttpStatusCode)429)) {
+                reply.Headers.RetryAfter = new System.Net.Http.Headers.RetryConditionHeaderValue(TimeSpan.FromSeconds(7));
+                Check(Translator.RetryDelay(reply).TotalSeconds == 7,"respect server retry delay");
+            }
+            await MockService(true);
+            await MockService(false);
         }
         static Bitmap Fixture(string first = "Open settings", string second = "Save changes") {
             var b = new Bitmap(540,170);

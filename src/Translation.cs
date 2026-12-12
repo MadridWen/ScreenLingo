@@ -12,6 +12,11 @@ using System.Threading.Tasks;
 using System.Web.Script.Serialization;
 
 namespace ScreenLingo {
+    internal sealed class TemporaryFailure : Exception {
+        public readonly TimeSpan Delay;
+        public TemporaryFailure(string reason, TimeSpan delay) : base(reason) { Delay = delay; }
+    }
+
     internal sealed class Translator : IDisposable {
         static readonly HttpClient Http = new HttpClient(new HttpClientHandler { AllowAutoRedirect = false }) {
             Timeout = TimeSpan.FromSeconds(60)
@@ -41,6 +46,41 @@ namespace ScreenLingo {
             if (deep && String.IsNullOrWhiteSpace(c.DeepLSecret)) throw new InvalidOperationException("请先在设置中填写 DeepL API 密钥。");
             if (!deep && String.IsNullOrWhiteSpace(c.ChatModel)) throw new InvalidOperationException("请先在设置中填写服务商提供的模型名。");
         }
+        // Connection tests stay single-shot. Live sessions can recover without restarting OCR.
+        public async Task<string[]> TranslateLive(string[] texts, CancellationToken token) {
+            if (config.Provider == "local") {
+                try { return await Translate(texts,token); }
+                catch (IOException) { token.ThrowIfCancellationRequested(); }
+                catch (TimeoutException) { token.ThrowIfCancellationRequested(); }
+                Dispose();
+                return await Translate(texts,token);
+            }
+            try { return await Online(texts,token); }
+            catch (InvalidDataException) {
+                if (texts.Length < 2 || config.Provider != "chat") throw;
+            }
+            // Bound extra billable calls: split a malformed batch just once.
+            int middle = texts.Length/2;
+            var first = await Online(texts.Take(middle).ToArray(),token);
+            var second = await Online(texts.Skip(middle).ToArray(),token);
+            return first.Concat(second).ToArray();
+        }
+
+        async Task<string[]> Online(string[] texts, CancellationToken token) {
+            try { return await Translate(texts,token); }
+            catch (HttpRequestException) { throw new TemporaryFailure("网络连接失败",TimeSpan.Zero); }
+            catch (OperationCanceledException) {
+                token.ThrowIfCancellationRequested();
+                throw new TemporaryFailure("翻译连接超时",TimeSpan.Zero);
+            }
+        }
+
+        internal static TimeSpan RetryDelay(HttpResponseMessage response) {
+            var after = response.Headers.RetryAfter;
+            if (after == null) return TimeSpan.Zero;
+            return after.Delta ?? (after.Date.GetValueOrDefault() - DateTimeOffset.UtcNow);
+        }
+
         public async Task<string[]> Translate(string[] texts, CancellationToken token) {
             token.ThrowIfCancellationRequested();
             string[] output;
@@ -67,11 +107,16 @@ namespace ScreenLingo {
                     using (var response = await Http.SendAsync(request, token)) {
                         if (!response.IsSuccessStatusCode) {
                             int code = (int)response.StatusCode;
+                            if (code == 408 || code == 429 || code == 500 || code == 502 || code == 503 || code == 504)
+                                throw new TemporaryFailure("翻译服务返回 HTTP " + code,RetryDelay(response));
                             string hint = code == 401 || code == 403 ? "请检查密钥和接口地址。" :
-                                code == 429 || code == 456 ? "请检查速率限制或账户额度。" : "请检查地址、模型和目标语言。";
+                                code == 456 ? "请检查速率限制或账户额度。" : "请检查地址、模型和目标语言。";
                             throw new InvalidOperationException("翻译服务返回 HTTP " + code + "。" + hint);
                         }
-                        output = ParseOnline(deepl, await response.Content.ReadAsStringAsync());
+                        string body = await response.Content.ReadAsStringAsync();
+                        try { output = ParseOnline(deepl,body); }
+                        catch (ArgumentException ex) { throw new InvalidDataException("翻译服务返回的 JSON 无效。",ex); }
+                        catch (InvalidOperationException ex) { throw new InvalidDataException("翻译服务返回的 JSON 无效。",ex); }
                     }
                 }
             }
@@ -81,8 +126,8 @@ namespace ScreenLingo {
         }
         string[] ParseOnline(bool deepl, string body) {
             var root = json.Deserialize<ApiReply>(body);
-            if (deepl && root != null && root.translations != null) return root.translations.Select(t => t.text).ToArray();
-            if (!deepl && root != null && root.choices != null && root.choices.Length > 0 && root.choices[0].message != null) {
+            if (deepl && root != null && root.translations != null) return root.translations.Select(t => t == null ? null : t.text).ToArray();
+            if (!deepl && root != null && root.choices != null && root.choices.Length > 0 && root.choices[0] != null && root.choices[0].message != null) {
                 string content = (root.choices[0].message.content ?? "").Trim();
                 if (content.StartsWith("```") && content.EndsWith("```") && content.IndexOf('\n') >= 0)
                     content = content.Substring(content.IndexOf('\n') + 1, content.Length - content.IndexOf('\n') - 4).Trim();
@@ -112,7 +157,7 @@ namespace ScreenLingo {
                     string line = await worker.StandardOutput.ReadLineAsync();
                     token.ThrowIfCancellationRequested();
                     if (timeout.IsCancellationRequested) throw new TimeoutException("本地模型翻译超时。");
-                    if (line == null) throw new InvalidOperationException("本地翻译进程已退出，请检查推理环境。");
+                    if (line == null) throw new IOException("本地翻译进程已退出，请检查推理环境。");
                     var reply = json.Deserialize<LocalReply>(line);
                     if (reply.error != null) throw new InvalidOperationException("本地模型：" + reply.error);
                     return reply.texts;
@@ -127,6 +172,8 @@ namespace ScreenLingo {
         public void Dispose() {
             StopWorker();
             if (worker != null) worker.Dispose();
+            worker = null;
+            input = null;
         }
         class LocalReply { public string[] texts {get;set;} public string error {get;set;} }
         class ApiReply { public Entry[] translations {get;set;} public Entry[] choices {get;set;} }

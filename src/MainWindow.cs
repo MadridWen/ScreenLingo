@@ -18,6 +18,7 @@ namespace ScreenLingo {
         readonly ToolStripMenuItem trayToggle;
         Hotkeys keys;
         Session session;
+        TranslationCache translations = new TranslationCache();
         bool busy, updating, closing, exitRequested;
 
         public MainWindow(Config c) {
@@ -144,7 +145,7 @@ namespace ScreenLingo {
             Sync(); if (resume) Start();
         }
         string SaveSettings(Config next) {
-            try { keys.Bind(next); next.Save(); config = next; return null; }
+            try { keys.Bind(next); next.Save(); config = next; translations = new TranslationCache(); return null; }
             catch (Exception ex) {
                 try { keys.Bind(config); } catch (Exception old) { return ex.Message + " " + old.Message; }
                 return ex.Message;
@@ -163,7 +164,7 @@ namespace ScreenLingo {
                 Translator.Validate(config);
                 if (config.UseLocalOcr) LocalOcr.Validate();
                 else Recognition.Engine(config.OcrLanguage,config.SourceLanguage);
-                next = new Session(config,area,overlay,SetStatus); session = next;
+                next = new Session(config,area,overlay,SetStatus,translations); session = next;
                 SetStatus("等待画面文字"); Sync(); WindowState = FormWindowState.Minimized;
                 await next.Run();
             } catch (Exception ex) {
