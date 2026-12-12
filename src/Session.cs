@@ -124,15 +124,18 @@ namespace ScreenLingo {
                         .Where(t => Eligible(t) && !cache.ContainsKey(t)).Distinct().Take(12).ToArray();
                     if (missing.Length == 0) return;
                     status("正在翻译 · " + config.ProviderName());
-                    string[] output;
+                    string[] output = null;
+                    TimeSpan delay = TimeSpan.Zero;
                     try {
                         output = await translator.TranslateLive(missing,token);
                         retries = 0;
                     } catch (TemporaryFailure ex) {
                         if (retries >= 3 || ex.Delay.TotalMinutes > 5)
                             throw new InvalidOperationException(ex.Message + "，请稍后重新开始。",ex);
-                        var delay = TimeSpan.FromSeconds(Math.Max(1 << retries++,Math.Ceiling(ex.Delay.TotalSeconds)));
+                        delay = TimeSpan.FromSeconds(Math.Max(1 << retries++,Math.Ceiling(ex.Delay.TotalSeconds)));
                         status(ex.Message + " · " + delay.TotalSeconds + " 秒后重试");
+                    }
+                    if (delay > TimeSpan.Zero) {
                         await Task.Delay(delay,token);
                         continue; // Re-evaluate the newest screen instead of resending stale text.
                     }
