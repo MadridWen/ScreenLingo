@@ -22,6 +22,13 @@ namespace ScreenLingo {
         public int RowHeight;
         public bool Paragraph;
         public bool SkipTranslation;
+        public string TableTranslation;
+        public string Caption(IDictionary<string,string> translations) {
+            if (SkipTranslation) return null;
+            string value = TableTranslation;
+            if (value == null) translations.TryGetValue(Text,out value);
+            return value == Text ? null : value;
+        }
         public SourceFont SourceFont;
     }
     internal sealed class Frame {
@@ -97,14 +104,16 @@ namespace ScreenLingo {
                 if (requested != null) return requested;
                 // The existing recognizer fallback can also read Latin English text.
                 if (sourceLanguage != "EN")
-                    throw new InvalidOperationException("请在 Windows 语言设置中安装 " + sourceLanguage +
-                        " 的 OCR 组件，或在「字幕与识别 → 原文 OCR」选择已安装的识别器。");
+                    throw new InvalidOperationException(Ui.T("请在 Windows 语言设置中安装 " + sourceLanguage +
+                        " 的 OCR 组件，或在「字幕与识别 → 原文 OCR」选择已安装的识别器。",
+                        "Install Windows OCR for " + sourceLanguage + " or select another installed OCR language."));
             }
             Language lang = String.IsNullOrEmpty(tag) ?
                 installed.FirstOrDefault(l => l.LanguageTag.StartsWith("en", StringComparison.OrdinalIgnoreCase)) ??
                 installed.FirstOrDefault() : new Language(tag);
             var engine = lang == null ? null : OcrEngine.TryCreateFromLanguage(lang);
-            if (engine == null) throw new InvalidOperationException("请在 Windows 的“语言和区域”中安装原文语言的光学字符识别组件，然后重启屏译。");
+            if (engine == null) throw new InvalidOperationException(Ui.T("请在 Windows 的“语言和区域”中安装原文语言的光学字符识别组件，然后重启屏译。",
+                "Install the OCR language pack in Windows and restart ScreenLingo."));
             return engine;
         }
         public static async Task<List<Line>> Read(OcrEngine engine, Frame frame, bool sampleColor, TargetLanguage target = null) {

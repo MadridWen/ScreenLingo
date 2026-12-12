@@ -29,22 +29,22 @@ namespace ScreenLingo {
         public static void Validate(Config c) {
             if (c.Provider == "local") {
                 if (c.LocalModel == Config.Opus && (c.TranslationSource() != "EN" || c.Target != "ZH-HANS"))
-                    throw new InvalidOperationException("此 OPUS-MT 模型仅支持英语 → 简体中文，其他方向请选择 M2M100。");
+                    throw new InvalidOperationException(Ui.T("此 OPUS-MT 模型仅支持英语 → 简体中文，其他方向请选择 M2M100。","OPUS-MT supports English to Simplified Chinese. Use M2M100 for other languages."));
                 if (!Config.TranslationLanguages.ContainsKey(c.TranslationSource()) || !Config.TranslationLanguages.ContainsKey(c.Target))
-                    throw new InvalidOperationException("请选择本地模型支持的原文语言和目标语言。");
+                    throw new InvalidOperationException(Ui.T("请选择本地模型支持的原文语言和目标语言。","Choose languages supported by the local model."));
                 if (c.LocalModel == null || !Config.LocalModels.ContainsKey(c.LocalModel) ||
                     !File.Exists(Path.Combine(Config.Root, "models", c.LocalModel, "model.bin")) ||
                     !File.Exists(Path.Combine(Config.Root, ".venv", "Scripts", "python.exe")))
-                    throw new InvalidOperationException("本地模型或推理环境缺失。请在项目目录运行 setup-local.ps1。");
+                    throw new InvalidOperationException(Ui.T("本地模型或推理环境缺失。请在项目目录运行 setup-local.ps1。","Run setup-local.ps1 to install the local model and runtime."));
                 return;
             }
             bool deep = c.Provider == "deepl";
             Uri endpoint;
             if (!Uri.TryCreate(deep ? c.DeepLUrl : c.ChatUrl, UriKind.Absolute, out endpoint) ||
                 (endpoint.Scheme != "https" && endpoint.Scheme != "http"))
-                throw new InvalidOperationException("请输入完整的 HTTP 或 HTTPS 接口地址。");
-            if (deep && String.IsNullOrWhiteSpace(c.DeepLSecret)) throw new InvalidOperationException("请先在设置中填写 DeepL API 密钥。");
-            if (!deep && String.IsNullOrWhiteSpace(c.ChatModel)) throw new InvalidOperationException("请先在设置中填写服务商提供的模型名。");
+                throw new InvalidOperationException(Ui.T("请输入完整的 HTTP 或 HTTPS 接口地址。","Enter a full HTTP or HTTPS endpoint."));
+            if (deep && String.IsNullOrWhiteSpace(c.DeepLSecret)) throw new InvalidOperationException(Ui.T("请先在设置中填写 DeepL API 密钥。","Enter a DeepL API key."));
+            if (!deep && String.IsNullOrWhiteSpace(c.ChatModel)) throw new InvalidOperationException(Ui.T("请先在设置中填写服务商提供的模型名。","Enter the provider's model name."));
         }
         // Connection tests stay single-shot. Live sessions can recover without restarting OCR.
         public async Task<string[]> TranslateLive(string[] texts, CancellationToken token) {
@@ -68,10 +68,10 @@ namespace ScreenLingo {
 
         async Task<string[]> Online(string[] texts, CancellationToken token) {
             try { return await Translate(texts,token); }
-            catch (HttpRequestException) { throw new TemporaryFailure("网络连接失败",TimeSpan.Zero); }
+            catch (HttpRequestException) { throw new TemporaryFailure(Ui.T("网络连接失败","Network connection failed"),TimeSpan.Zero); }
             catch (OperationCanceledException) {
                 token.ThrowIfCancellationRequested();
-                throw new TemporaryFailure("翻译连接超时",TimeSpan.Zero);
+                throw new TemporaryFailure(Ui.T("翻译连接超时","Translation timed out"),TimeSpan.Zero);
             }
         }
 
@@ -108,20 +108,20 @@ namespace ScreenLingo {
                         if (!response.IsSuccessStatusCode) {
                             int code = (int)response.StatusCode;
                             if (code == 408 || code == 429 || code == 500 || code == 502 || code == 503 || code == 504)
-                                throw new TemporaryFailure("翻译服务返回 HTTP " + code,RetryDelay(response));
-                            string hint = code == 401 || code == 403 ? "请检查密钥和接口地址。" :
-                                code == 456 ? "请检查速率限制或账户额度。" : "请检查地址、模型和目标语言。";
-                            throw new InvalidOperationException("翻译服务返回 HTTP " + code + "。" + hint);
+                                throw new TemporaryFailure(Ui.T("翻译服务返回 HTTP ","Translation service returned HTTP ") + code,RetryDelay(response));
+                            string hint = code == 401 || code == 403 ? Ui.T("请检查密钥和接口地址。","Check the key and endpoint.") :
+                                code == 456 ? Ui.T("请检查速率限制或账户额度。","Check rate limits and quota.") : Ui.T("请检查地址、模型和目标语言。","Check endpoint, model and language.");
+                            throw new InvalidOperationException(Ui.T("翻译服务返回 HTTP ","Translation service returned HTTP ") + code + Ui.T("。",". ") + hint);
                         }
                         string body = await response.Content.ReadAsStringAsync();
                         try { output = ParseOnline(deepl,body); }
-                        catch (ArgumentException ex) { throw new InvalidDataException("翻译服务返回的 JSON 无效。",ex); }
-                        catch (InvalidOperationException ex) { throw new InvalidDataException("翻译服务返回的 JSON 无效。",ex); }
+                        catch (ArgumentException ex) { throw new InvalidDataException(Ui.T("翻译服务返回的 JSON 无效。","Invalid JSON response."),ex); }
+                        catch (InvalidOperationException ex) { throw new InvalidDataException(Ui.T("翻译服务返回的 JSON 无效。","Invalid JSON response."),ex); }
                     }
                 }
             }
             if (output == null || output.Length != texts.Length || output.Any(String.IsNullOrWhiteSpace))
-                throw new InvalidDataException("翻译返回的行数或内容无效，请检查接口和模型。");
+                throw new InvalidDataException(Ui.T("翻译返回的行数或内容无效，请检查接口和模型。","Invalid response. Check the endpoint and model."));
             return output.Select(t => t.Trim()).ToArray();
         }
         string[] ParseOnline(bool deepl, string body) {
@@ -133,7 +133,7 @@ namespace ScreenLingo {
                     content = content.Substring(content.IndexOf('\n') + 1, content.Length - content.IndexOf('\n') - 4).Trim();
                 return json.Deserialize<string[]>(content);
             }
-            throw new InvalidDataException("翻译服务的响应格式与所选接口不匹配。");
+            throw new InvalidDataException(Ui.T("翻译服务的响应格式与所选接口不匹配。","Unexpected response for this provider."));
         }
         async Task<string[]> Local(string[] texts, CancellationToken token) {
             if (worker == null) {
@@ -156,10 +156,10 @@ namespace ScreenLingo {
                     await input.WriteLineAsync(json.Serialize(texts));
                     string line = await worker.StandardOutput.ReadLineAsync();
                     token.ThrowIfCancellationRequested();
-                    if (timeout.IsCancellationRequested) throw new TimeoutException("本地模型翻译超时。");
-                    if (line == null) throw new IOException("本地翻译进程已退出，请检查推理环境。");
+                    if (timeout.IsCancellationRequested) throw new TimeoutException(Ui.T("本地模型翻译超时。","Local translation timed out."));
+                    if (line == null) throw new IOException(Ui.T("本地翻译进程已退出，请检查推理环境。","Local translation exited. Check the runtime."));
                     var reply = json.Deserialize<LocalReply>(line);
-                    if (reply.error != null) throw new InvalidOperationException("本地模型：" + reply.error);
+                    if (reply.error != null) throw new InvalidOperationException(Ui.T("本地模型：","Local model: ") + reply.error);
                     return reply.texts;
                 }
             }

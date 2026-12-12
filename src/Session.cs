@@ -71,14 +71,16 @@ namespace ScreenLingo {
                     var found = await Task.Run(() => incremental.Read(current,recognize,token),token);
                     token.ThrowIfCancellationRequested();
                     if (found != null) {
-                        if (config.TranslationSource()=="EN" || config.TranslationSource()=="") found = Paragraphs.Join(found);
+                        found = PrepareLines(found,config);
                         if (!SameLines(found,latest)) { latest = found; Render(); }
                     }
                     if (translationFailure != null) throw translationFailure;
                     if (translating.IsCompleted) translating = FillCache(token);
                     if (config.MatchFont && probing.IsCompleted) probing = ProbeFonts(token);
                     // Measure start to start. A slow OCR pass never creates a backlog of stale frames.
-                    int remaining = (int)Math.Max(0L,Math.Max(250,config.Interval)-clock.ElapsedMilliseconds);
+                    bool onBattery = config.BatterySaver && System.Windows.Forms.SystemInformation.PowerStatus.PowerLineStatus ==
+                        System.Windows.Forms.PowerLineStatus.Offline;
+                    int remaining = (int)Math.Max(0L,config.SampleInterval(onBattery)-clock.ElapsedMilliseconds);
                     if (remaining > 0) await Task.Delay(remaining,token);
                 }
             } catch (Exception ex) { failure = ex; }
@@ -86,6 +88,18 @@ namespace ScreenLingo {
             stop.Cancel();
             try { await translating; } finally { translator.Dispose(); stop.Dispose(); }
             if (failure != null) System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(failure).Throw();
+        }
+        internal static List<Line> PrepareLines(List<Line> rows, Config config) {
+            // Keep matching rows independent, then also try complete wrapped paragraphs.
+            var table = config.UseTranslationTable ? config.Table : null;
+            foreach (var row in rows)
+                row.TableTranslation = table == null || row.SkipTranslation ? null : table.Lookup(row.Text);
+            if (config.TranslationSource()=="EN" || config.TranslationSource()=="") {
+                rows = Paragraphs.Join(rows);
+                if (table != null)
+                    foreach (var block in rows.Where(r=>r.Paragraph)) block.TableTranslation = table.Lookup(block.Text);
+            }
+            return rows;
         }
         static bool SameLines(IList<Line> a, IList<Line> b) {
             if (a.Count != b.Count) return false;
@@ -112,18 +126,21 @@ namespace ScreenLingo {
             foreach (var entry in found) knownFonts[entry.Key] = entry.Value;
             if (found.Values.Any(f => f != null)) Render();
         }
-        bool Eligible(string text) {
+        static bool Eligible(string text, Config config) {
             if (config.Provider != "local" || config.TranslationSource() != "EN") return text.Any(Char.IsLetter);
             return text.Any(c => (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z'));
+        }
+        internal static string[] Missing(IEnumerable<Line> lines, Config config, Dictionary<string,string> cache) {
+            return lines.Where(l => !l.SkipTranslation && l.TableTranslation == null).Select(l => l.Text)
+                .Where(t => Eligible(t,config) && !cache.ContainsKey(t)).Distinct().Take(12).ToArray();
         }
         async Task FillCache(CancellationToken token) {
             try {
                 int retries = 0;
                 while (!token.IsCancellationRequested) {
-                    var missing = latest.Where(l => !l.SkipTranslation).Select(l => l.Text)
-                        .Where(t => Eligible(t) && !cache.ContainsKey(t)).Distinct().Take(12).ToArray();
+                    var missing = Missing(latest,config,cache);
                     if (missing.Length == 0) return;
-                    status("正在翻译 · " + config.ProviderName());
+                    status(Ui.T("正在翻译 · ","Translating · ") + config.ProviderName());
                     string[] output = null;
                     TimeSpan delay = TimeSpan.Zero;
                     try {
@@ -131,9 +148,9 @@ namespace ScreenLingo {
                         retries = 0;
                     } catch (TemporaryFailure ex) {
                         if (retries >= 3 || ex.Delay.TotalMinutes > 5)
-                            throw new InvalidOperationException(ex.Message + "，请稍后重新开始。",ex);
+                            throw new InvalidOperationException(ex.Message + Ui.T("，请稍后重新开始。",". Try again later."),ex);
                         delay = TimeSpan.FromSeconds(Math.Max(1 << retries++,Math.Ceiling(ex.Delay.TotalSeconds)));
-                        status(ex.Message + " · " + delay.TotalSeconds + " 秒后重试");
+                        status(ex.Message + " · " + delay.TotalSeconds + Ui.T(" 秒后重试"," s until retry"));
                     }
                     if (delay > TimeSpan.Zero) {
                         await Task.Delay(delay,token);
@@ -155,8 +172,8 @@ namespace ScreenLingo {
             if (config.MatchFont)
                 foreach (var line in latest) knownFonts.TryGetValue(Tuple.Create(line.Text,line.Bounds),out line.SourceFont);
             overlay.DrawLines(area,latest,cache,config);
-            int shown = latest.Count(l => !l.SkipTranslation && cache.ContainsKey(l.Text) && cache[l.Text] != l.Text);
-            status(latest.Count == 0 ? "等待画面文字" : String.Format("已识别 {0} 段 · 显示 {1} 段译文",latest.Count,shown));
+            int shown = latest.Count(l => l.Caption(cache) != null);
+            status(latest.Count == 0 ? Ui.T("等待画面文字","Waiting for text") : String.Format(Ui.T("已识别 {0} 段 · 显示 {1} 段译文","{0} detected · {1} shown"),latest.Count,shown));
         }
     }
 }

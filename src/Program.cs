@@ -14,6 +14,7 @@ namespace ScreenLingo {
             using (var single = new Mutex(true,@"Local\ScreenLingo.Desktop",out first)) {
                 if (!first) {
                     var panel = Native.FindWindow(null,MainWindow.PanelTitle);
+                    if (panel == IntPtr.Zero) panel=Native.FindWindow(null,MainWindow.EnglishTitle);
                     if (panel != IntPtr.Zero && MainWindow.OpenPanelMessage != 0) {
                         uint processId;
                         Native.GetWindowThreadProcessId(panel,out processId);
@@ -23,7 +24,12 @@ namespace ScreenLingo {
                     MessageBox.Show("屏译已在运行，可以从任务栏或通知区域打开。","屏译");
                     return;
                 }
-                try { Application.Run(new MainWindow(Config.Load())); }
+                try {
+                    var config = Config.Load();
+                    Ui.Configure(config);
+                    config.StartAtLogin = Preferences.StartsAtLogin();
+                    Application.Run(new MainWindow(config,true));
+                }
                 catch (Exception ex) { MessageBox.Show(ex.Message,"屏译 · 启动失败",MessageBoxButtons.OK,MessageBoxIcon.Error); }
             }
         }

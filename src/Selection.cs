@@ -41,10 +41,10 @@ namespace ScreenLingo {
             accept = new Rectangle(bar.Right-136,bar.Y+6,62,30);
             cancel = new Rectangle(bar.Right-70,bar.Y+6,62,30);
             using (var mint = new SolidBrush(Color.FromArgb(30,121,103))) g.FillRectangle(mint,accept);
-            TextRenderer.DrawText(g,Valid() ? String.Format("{0} × {1}   拖动内部移动，拖动边缘缩放",box.Width,box.Height) :
-                "拖动鼠标框选翻译区域",Font,new Rectangle(bar.X+12,bar.Y,365,42),Color.White,TextFormatFlags.Left|TextFormatFlags.VerticalCenter);
-            TextRenderer.DrawText(g,"确定 ↵",Font,accept,Color.White,TextFormatFlags.HorizontalCenter|TextFormatFlags.VerticalCenter);
-            TextRenderer.DrawText(g,"取消",Font,cancel,Color.White,TextFormatFlags.HorizontalCenter|TextFormatFlags.VerticalCenter);
+            TextRenderer.DrawText(g,Valid() ? String.Format(Ui.T("{0} × {1}   拖动内部移动，拖动边缘缩放","{0} × {1}   Drag to move or resize"),box.Width,box.Height) :
+                Ui.T("拖动鼠标框选翻译区域","Drag to select a region"),Font,new Rectangle(bar.X+12,bar.Y,365,42),Color.White,TextFormatFlags.Left|TextFormatFlags.VerticalCenter);
+            TextRenderer.DrawText(g,Ui.T("确定 ↵","OK ↵"),Font,accept,Color.White,TextFormatFlags.HorizontalCenter|TextFormatFlags.VerticalCenter);
+            TextRenderer.DrawText(g,Ui.T("取消","Cancel"),Font,cancel,Color.White,TextFormatFlags.HorizontalCenter|TextFormatFlags.VerticalCenter);
         }
         bool Valid() { return box.Width >= MinSize && box.Height >= MinSize; }
         int Hit(Point p) {

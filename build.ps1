@@ -2,7 +2,7 @@ param([switch]$Verification)
 $ErrorActionPreference = 'Stop'
 $fx = Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319'
 $metadata = Join-Path $env:WINDIR 'System32\WinMetadata'
-$references = @('System.Runtime.dll', 'System.Runtime.WindowsRuntime.dll',
+$references = @('System.Runtime.dll', 'System.Runtime.WindowsRuntime.dll', 'Microsoft.VisualBasic.dll',
     'System.Runtime.InteropServices.WindowsRuntime.dll', 'System.Windows.Forms.dll',
     'System.Drawing.dll', 'System.Net.Http.dll', 'System.Web.Extensions.dll', 'System.Security.dll') |
     ForEach-Object { '/reference:' + (Join-Path $fx $_) }

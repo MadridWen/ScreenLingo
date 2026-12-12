@@ -30,6 +30,8 @@ namespace ScreenLingo {
         public bool MatchFont { get; set; }
         public bool CaptureSubtitles { get; set; }
         public bool SkipTargetLanguage { get; set; }
+        public bool UseTranslationTable { get; set; }
+        public TranslationTable Table { get; set; }
         public string Typeface { get; set; }
         public int FontPixels { get; set; }
         public int OffsetX { get; set; }
@@ -38,11 +40,27 @@ namespace ScreenLingo {
         public string ToggleKey { get; set; }
         public string PanelKey { get; set; }
         public bool CloseToTray { get; set; }
+        public bool StartAtLogin { get; set; }
+        public bool StartInTray { get; set; }
+        public bool AutoTranslate { get; set; }
+        public bool TranslateInTray { get; set; }
+        public string Theme { get; set; }
+        public string UiLanguage { get; set; }
+        public bool AlwaysOnTop { get; set; }
+        public bool RememberPosition { get; set; }
+        public int[] WindowPosition { get; set; }
+        public bool PauseOnLock { get; set; }
+        public bool BatterySaver { get; set; }
+        public bool NotifyToggle { get; set; }
+        public bool NotifyFailure { get; set; }
+        public bool CheckUpdates { get; set; }
         public bool FullScreen { get; set; }
         public int[] Area { get; set; }
         public string Monitor { get; set; }
 
         public Config() {
+            Theme = UiLanguage = "system";
+            RememberPosition = PauseOnLock = NotifyToggle = NotifyFailure = CheckUpdates = true;
             Provider = "local"; Target = "ZH-HANS"; OcrLanguage = "";
             SkipTargetLanguage = true;
             LocalModel = File.Exists(Path.Combine(Root,"models",Opus,"model.bin")) &&
@@ -56,15 +74,23 @@ namespace ScreenLingo {
         public static readonly string Root = AppDomain.CurrentDomain.BaseDirectory;
         public static readonly string FilePath = Path.Combine(Root, "settings.json");
         public Config Copy() { return (Config)MemberwiseClone(); }
+        // A 2 MiB imported table can grow when escaped as JSON.
+        internal static JavaScriptSerializer Serializer() {
+            return new JavaScriptSerializer { MaxJsonLength = 16*1024*1024 };
+        }
         public static Config Load() {
             if (!File.Exists(FilePath)) return new Config();
-            return new JavaScriptSerializer().Deserialize<Config>(File.ReadAllText(FilePath)) ?? new Config();
+            return Serializer().Deserialize<Config>(File.ReadAllText(FilePath)) ?? new Config();
         }
         public void Save() {
             string temp = FilePath + ".tmp";
-            File.WriteAllText(temp, new JavaScriptSerializer().Serialize(this), new UTF8Encoding(false));
+            File.WriteAllText(temp, Serializer().Serialize(this), new UTF8Encoding(false));
             if (File.Exists(FilePath)) File.Replace(temp, FilePath, null);
             else File.Move(temp, FilePath);
+        }
+        public int SampleInterval(bool onBattery) {
+            int interval = Math.Max(250, Math.Min(10000,Interval));
+            return BatterySaver && onBattery ? interval * 2 : interval;
         }
         public static string Seal(string value) {
             if (String.IsNullOrEmpty(value)) return "";
@@ -97,12 +123,13 @@ namespace ScreenLingo {
             return String.IsNullOrEmpty(SourceLanguage) && Provider == "local" ? "EN" : SourceLanguage ?? "";
         }
         public string TargetName() {
+            if (Ui.English) return Target;
             if (Provider == "local" && TranslationLanguages.ContainsKey(Target)) return TranslationLanguages[Target];
             return Languages.ContainsKey(Target) ? Languages[Target] : Target;
         }
         public string ProviderName() {
-            if (Provider == "local") return LocalModel == Opus ? "OPUS-MT · 本地" : "M2M100 · 本地";
-            return Provider == "deepl" ? "DeepL 翻译 API" : "大模型 API";
+            if (Provider == "local") return (LocalModel == Opus ? "OPUS-MT" : "M2M100")+Ui.T(" · 本地"," · Local");
+            return Provider == "deepl" ? Ui.T("DeepL 翻译 API","DeepL") : Ui.T("大模型 API","Chat API");
         }
     }
 }

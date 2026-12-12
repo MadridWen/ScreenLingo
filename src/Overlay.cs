@@ -105,8 +105,8 @@ namespace ScreenLingo {
                 inlineFormat.FormatFlags &= ~StringFormatFlags.NoClip;
                 inlineFormat.Trimming = StringTrimming.EllipsisCharacter;
                 for (int i = 0; i < lines.Count; i++) {
-                    string text;
-                    if (lines[i].SkipTranslation || !translations.TryGetValue(lines[i].Text, out text) || text == lines[i].Text) continue;
+                    string text = lines[i].Caption(translations);
+                    if (text == null) continue;
                     var src = occupied[i];
                     var monitor = Screen.FromPoint(new Point(src.Left + src.Width/2, src.Top + src.Height/2)).Bounds;
                     float px = config.FontPixels > 0 ? config.FontPixels :

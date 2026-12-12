@@ -19,12 +19,12 @@ namespace ScreenLingo {
                         Keys value;
                         if (vk != 0 || !Enum.TryParse<Keys>(key.Length == 1 && Char.IsDigit(key[0]) ? "D"+key : key,true,out value) ||
                             !Enum.IsDefined(typeof(Keys),value) || (int)value <= 0 || (int)value > 254)
-                            throw new ArgumentException("无法识别快捷键 " + binding);
+                            throw new ArgumentException(Ui.T("无法识别快捷键 ","Invalid shortcut ") + binding);
                         vk = (uint)value; break;
                 }
             }
             if (vk == 0 || (mods == 0 && (vk < (uint)Keys.F1 || vk > (uint)Keys.F24)))
-                throw new ArgumentException("请使用组合键，或单独使用 F1 至 F24。");
+                throw new ArgumentException(Ui.T("请使用组合键，或单独使用 F1 至 F24。","Use a key combination or F1 through F24."));
         }
         public void Clear() { Native.UnregisterHotKey(window,1); Native.UnregisterHotKey(window,2); }
         public void Bind(Config config) {
@@ -36,7 +36,7 @@ namespace ScreenLingo {
             if (String.IsNullOrWhiteSpace(key)) return;
             uint mods,vk; Parse(key,out mods,out vk);
             if (!Native.RegisterHotKey(window,id,mods|0x4000,vk))
-                throw new ArgumentException("快捷键 " + key + " 已被占用，请更换。");
+                throw new ArgumentException(Ui.T("快捷键 ","Shortcut ") + key + Ui.T(" 已被占用，请更换。"," is already in use."));
         }
     }
 }

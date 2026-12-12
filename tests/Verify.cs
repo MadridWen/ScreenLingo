@@ -21,6 +21,7 @@ namespace ScreenLingo {
             Console.OutputEncoding = new UTF8Encoding(false);
             try {
                 if (args.Contains("--offline")) Offline().GetAwaiter().GetResult();
+                else if (args.Contains("--settings")) SettingsChecks();
                 else if (args.Contains("--local-ocr")) LocalOcrChecks();
                 else if (args.Contains("--desktop")) Desktop();
                 else Core().GetAwaiter().GetResult();
@@ -33,7 +34,9 @@ namespace ScreenLingo {
             return frame;
         }
         static async Task Offline() {
+            GeneralChecks();
             ParagraphChecks();
+            TableChecks();
             var reader = new IncrementalOcr();
             int calls = 0;
             Func<Frame,Task<List<Line>>> read = frame => {
@@ -100,6 +103,13 @@ namespace ScreenLingo {
                 Check(lines.Where(l=>!l.SkipTranslation).Select(l=>l.Text).SequenceEqual(new[]{"切符はもう買いました。","Resume game"}),
                     "PP-OCRv5 reads Japanese and English in the same frame");
                 Check(lines[0].Bounds.Top < lines[1].Bounds.Top && lines.All(l => l.Bounds.Width > 60),"local OCR caption coordinates");
+                var cfg = new Config { UseTranslationTable=true, SourceLanguage="JA",
+                    Table=TranslationTable.Parse("game.txt","Resume game=返回游戏") };
+                var prepared=Session.PrepareLines(lines,cfg);
+                var cache=new Dictionary<string,string>();
+                Check(prepared[1].Caption(cache)=="返回游戏" &&
+                    Session.Missing(prepared,cfg,cache).SequenceEqual(new[]{"切符はもう買いました。"}),
+                    "real OCR uses the custom caption and only queues the unmatched sentence");
                 g.Clear(Color.White);
                 Check(worker.Read(Frame.FromBitmap(image),false,null,CancellationToken.None).Count==0,"blank frame clears local OCR results");
             }
@@ -212,6 +222,109 @@ namespace ScreenLingo {
             Check(Paragraphs.Join(new List<Line>{first,second,button}).Count==3,"neighboring control prevents paragraph overwrite");
             second.WholeLine=false;
             Check(Paragraphs.Join(new List<Line>{first,second}).Count==2,"keep fragments around a protected token separate");
+        }
+        static void GeneralChecks() {
+            var old=Config.Serializer().Deserialize<Config>("{\"Interval\":900}");
+            Check(old.Theme=="system" && old.UiLanguage=="system" && old.NotifyToggle && old.NotifyFailure &&
+                old.RememberPosition && old.CheckUpdates && old.PauseOnLock && !old.StartAtLogin && !old.AutoTranslate,
+                "existing configs acquire safe startup and notification defaults");
+            var source=new Config { AutoTranslate=true,StartAtLogin=true,StartInTray=true,TranslateInTray=true,
+                Theme="dark",UiLanguage="en",AlwaysOnTop=true,BatterySaver=true,CheckUpdates=false,
+                DeepLSecret="private-1",ChatSecret="private-2",ChatUrl="https://example.org/private-3",
+                Table=TranslationTable.Parse("custom.txt","hello=你好"),UseTranslationTable=true };
+            Check(source.SampleInterval(true)==1800 && source.SampleInterval(false)==900 && old.SampleInterval(true)==900,
+                "power saving halves capture rate only on battery");
+            string encoded=Preferences.Export(source);
+            Check(!encoded.Contains("private-") && !encoded.Contains("Secret") && !encoded.Contains("StartAtLogin") &&
+                !encoded.Contains("AutoTranslate") && source.ChatSecret=="private-2","backup omits credentials and startup permissions");
+            old.ChatSecret="keep";
+            var copy=Preferences.Import(encoded,old);
+            Check(copy.Theme=="dark" && copy.UiLanguage=="en" && copy.AlwaysOnTop && copy.StartInTray && copy.TranslateInTray &&
+                copy.BatterySaver && !copy.CheckUpdates && !copy.AutoTranslate && !copy.StartAtLogin &&
+                copy.ChatSecret=="keep" && copy.UseTranslationTable && copy.Table.Lookup("hello")=="你好",
+                "backup restores preferences and table without replacing local secrets");
+            bool invalid=false;
+            try { Preferences.Import("{}",old); } catch(InvalidDataException) { invalid=true; }
+            Check(invalid,"reject unrelated JSON");
+            var reset=Preferences.Reset(copy);
+            Check(!reset.AlwaysOnTop && reset.Theme=="system" && !reset.UseTranslationTable && reset.Table!=null &&
+                reset.ChatSecret=="keep" && copy.UseTranslationTable,"reset keeps connections and table without mutating settings");
+            string tags="[{\"tag_name\":\"v0.1.0-alpha.10\"},{\"tag_name\":\"v0.1.0-alpha.3\"},"+
+                "{\"tag_name\":\"v1.0.0\",\"draft\":true},{\"tag_name\":\"bad\"}]";
+            Check(Updates.Newer("0.1.0-alpha.2",tags)=="v0.1.0-alpha.10" && Updates.Newer("0.1.0",tags)==null &&
+                Updates.Newer("0.1.0-beta.1",tags)==null,"update checks compare numeric pre-release versions and ignore drafts");
+        }
+        static void SettingsChecks() {
+            Application.EnableVisualStyles();
+            Application.SetCompatibleTextRenderingDefault(false);
+            foreach (var lang in new[]{"zh","en"}) {
+                var cfg=new Config { UiLanguage=lang,Theme=lang=="en"?"dark":"light",Provider="chat",ChatModel="test" };
+                Ui.Configure(cfg);
+                Config saved=null;
+                using (var form=new Settings(cfg,c=>{saved=c;return null;})) {
+                    form.StartPosition=FormStartPosition.Manual; form.Location=new Point(-10000,-10000);
+                    form.Show(); Application.DoEvents();
+                    var tabs=Descendants(form).OfType<TabControl>().Single();
+                    var general=tabs.TabPages[0];
+                    Check(tabs.SelectedTab==general && general.Text==Ui.T("常规","General") &&
+                        Ui.Dark==(lang=="en") && Ui.English==(lang=="en"),"initial page, theme and language "+lang);
+                    foreach (TabPage page in tabs.TabPages) { tabs.SelectedTab=page; Application.DoEvents(); }
+                    tabs.SelectedTab=general;
+                    foreach(var box in Descendants(general).OfType<CheckBox>()) box.Checked=!box.Checked;
+                    foreach(var combo in Descendants(general).OfType<ComboBox>()) {
+                        if (combo.Items.OfType<KeyValuePair<string,string>>().Any(p=>p.Key=="tray")) Ui.Select(combo,"tray");
+                        if (combo.Items.OfType<KeyValuePair<string,string>>().Any(p=>p.Key=="tray-only")) Ui.Select(combo,"tray-only");
+                    }
+                    Descendants(form).OfType<Button>().Single(b=>b.Text==Ui.T("保存","Save")).PerformClick();
+                    Check(saved!=null && saved.StartAtLogin && saved.StartInTray && saved.AutoTranslate && saved.CloseToTray &&
+                        saved.TranslateInTray && saved.AlwaysOnTop && !saved.RememberPosition && !saved.PauseOnLock &&
+                        saved.BatterySaver && !saved.NotifyToggle && !saved.NotifyFailure && !saved.CheckUpdates &&
+                        !cfg.StartAtLogin && !cfg.AutoTranslate,"general settings save to draft only "+lang);
+                }
+            }
+        }
+        static void TableChecks() {
+            var table = TranslationTable.Parse("test.csv","原文,译文\r\n\"Hello, \"\"Sam\"\"\",你好\r\nNew Game,开新档\r\nBBC,BBC");
+            Check(table.Rows.Length==3 && table.Lookup("hello, \"Sam\"")=="你好","CSV header, quoted commas and escaped quotes");
+            Check(table.Lookup(" NEW   game ")=="开新档" && table.Lookup("New Game Plus")==null,"whole segments with case and whitespace normalization");
+            Check(TranslationTable.Parse("labels.txt","Continue=继续=游戏").Lookup("continue")=="继续=游戏","TXT splits at first equals sign");
+            Check(TranslationTable.Parse("labels.tsv","source\ttarget\nSave\t存档").Lookup("Save")=="存档","TSV and English header");
+            foreach (string bad in new[]{"原文,译文","Missing","Open,","Open,1\n OPEN ,2","A,B,C","\"Open,1"}) {
+                bool rejected = false;
+                try { TranslationTable.Parse("bad.csv",bad); } catch (InvalidDataException) { rejected=true; }
+                Check(rejected,"reject invalid or ambiguous table input");
+            }
+            var path = Path.Combine(Path.GetTempPath(),Guid.NewGuid().ToString()+".csv");
+            try {
+                File.WriteAllText(path,TranslationTable.Template,new UTF8Encoding(true));
+                Check(TranslationTable.Import(path).Lookup("Continue")=="继续游戏","UTF-8 BOM template round trip");
+                File.WriteAllBytes(path,new byte[]{255,255,44,65});
+                bool rejected = false;
+                try { TranslationTable.Import(path); } catch (InvalidDataException) { rejected=true; }
+                Check(rejected,"reject invalid UTF-8");
+            } finally { File.Delete(path); }
+            var json = new System.Web.Script.Serialization.JavaScriptSerializer();
+            var cfg = json.Deserialize<Config>(json.Serialize(new Config { UseTranslationTable=true, Table=table }));
+            var draft = cfg.Copy(); draft.Table=null;
+            Check(cfg.UseTranslationTable && cfg.Table.Lookup("New Game")=="开新档","saved snapshot survives restart and cancelled draft");
+            var cache = new Dictionary<string,string>{{"New Game","旧译文"}};
+            var rows = new List<Line>{WebRow("New Game",0,0,80),WebRow("BBC",0,50,40),WebRow("Save",0,100,60),
+                new Line { Text="New Game", SkipTranslation=true, Bounds=new Rectangle(0,150,80,15) }};
+            foreach (string provider in new[]{"local","chat","deepl"}) {
+                cfg.Provider=provider;
+                var ready=Session.PrepareLines(rows,cfg);
+                Check(ready[0].Caption(cache)=="开新档" && ready[1].Caption(cache)==null && ready[3].Caption(cache)==null &&
+                    Session.Missing(ready,cfg,new Dictionary<string,string>()).SequenceEqual(new[]{"Save"}),
+                    provider+" bypasses provider and cache for hits, preserves protected spans");
+            }
+            cfg.UseTranslationTable=false;
+            Check(Session.Missing(Session.PrepareLines(rows,cfg),cfg,new Dictionary<string,string>()).Length==3,"disabled table restores engine translation");
+            var wrapped = new List<Line>{WebRow("This is a long wrapped line",0,0,250),WebRow("and its continuation",0,18,200)};
+            cfg.Provider="local"; cfg.UseTranslationTable=true;
+            cfg.Table=TranslationTable.Parse("test.txt",wrapped[0].Text+"=首行");
+            Check(Session.PrepareLines(wrapped,cfg).Count==2,"matched rows stay separate from adjacent text");
+            cfg.Table=TranslationTable.Parse("test.txt",wrapped[0].Text+" "+wrapped[1].Text+"=整段");
+            Check(Session.PrepareLines(wrapped,cfg).Single().Caption(cache)=="整段","joined paragraphs also match the table");
         }
         static string[] PendingText(string text, TargetLanguage target) {
             return TextFilter.Split(text,target).Where(s => !s.Skip).Select(s => text.Substring(s.Start,s.End-s.Start).Trim()).ToArray();
@@ -408,6 +521,14 @@ namespace ScreenLingo {
                         Config chosen = null;
                         using (var settings = new Settings(cfg,updated => { chosen = updated; return null; })) {
                             settings.Show(form); await Task.Delay(100);
+                            var tabs = Descendants(settings).OfType<TabControl>().Single();
+                            Check(tabs.SelectedIndex == 0 && tabs.SelectedTab.Text == "常规","settings open on General as the first tab");
+                            var tablePanel = Descendants(settings).OfType<TranslationTablePanel>().Single();
+                            tabs.SelectedTab = (TabPage)tablePanel.Parent;
+                            tablePanel.SetTable(TranslationTable.Parse("game.csv",TranslationTable.Template));
+                            Check(Descendants(tablePanel).OfType<ListView>().Single().Items.Count==3 && cfg.Table==null,
+                                "preview table without changing active settings");
+                            tabs.SelectedTab = tabs.TabPages.Cast<TabPage>().Single(p=>p.Text=="翻译引擎");
                             var selects = Descendants(settings).OfType<ComboBox>().ToList();
                             var provider = selects.Single(c => c.Items.OfType<KeyValuePair<string,string>>().Any(p=>p.Key=="deepl"));
                             var ocrEngine = selects.Single(c => c.Items.OfType<KeyValuePair<string,string>>().Any(p=>p.Key=="windows"));
@@ -453,6 +574,7 @@ namespace ScreenLingo {
                             Check(chosen != null && chosen.LocalModel==Config.M2M && chosen.SourceLanguage=="JA" && chosen.Target=="EN",
                                 "settings save both translation languages and the selected model");
                             Check(chosen.UseLocalOcr==localOcrInstalled,"save the selected OCR engine");
+                            Check(chosen.UseTranslationTable && chosen.Table.Lookup("Continue")=="继续游戏","save the imported table");
                             Check(chosen.CloseToTray && !cfg.CloseToTray,"saving applies the selected close action to the new configuration");
                             Check(chosen.CaptureSubtitles!=cfg.CaptureSubtitles && chosen.SkipTargetLanguage!=cfg.SkipTargetLanguage,
                                 "saved capture and language preferences");

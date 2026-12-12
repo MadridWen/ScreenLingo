@@ -13,13 +13,14 @@ namespace ScreenLingo {
             for (int i=0;i<ordered.Count;i++) {
                 var first = ordered[i];
                 if (consumed.Contains(first)) continue;
+                if (first.TableTranslation != null) { result.Add(first); continue; }
                 var block = first;
                 var last = first;
                 var members = new HashSet<Line> { first };
                 for (int j=i+1;j<ordered.Count;j++) {
                     var next = ordered[j];
                     if (next.Bounds.Top-last.Bounds.Bottom > last.Bounds.Height*0.65) break;
-                    if (consumed.Contains(next) || !CanWrap(last,next) || block.Text.Length+next.Text.Length > 600) continue;
+                    if (next.TableTranslation != null || consumed.Contains(next) || !CanWrap(last,next) || block.Text.Length+next.Text.Length > 600) continue;
                     var bounds = Rectangle.Union(block.Bounds,next.Bounds);
                     // A skipped token, button or neighboring column inside this union must stay independent.
                     if (rows.Any(r=>r!=next && !members.Contains(r) &&
