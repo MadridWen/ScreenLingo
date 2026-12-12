@@ -29,29 +29,30 @@ namespace ScreenLingo {
         public int Width, Height;
         public float ScaleX, ScaleY;
 
-        public static Frame Capture(Rectangle area, CaptionMask subtitles = null) {
+        public static Frame Capture(Rectangle area, CaptionMask subtitles = null, byte[] reuse = null) {
             using (var shot = new Bitmap(area.Width, area.Height, PixelFormat.Format32bppArgb)) {
                 using (var g = Graphics.FromImage(shot))
                     g.CopyFromScreen(area.Location, Point.Empty, area.Size, CopyPixelOperation.SourceCopy);
                 if (subtitles != null) subtitles.RemoveFrom(shot,area);
-                return FromBitmap(shot);
+                return FromBitmap(shot,reuse);
             }
         }
-        public static Frame FromBitmap(Bitmap shot) {
+        public static Frame FromBitmap(Bitmap shot, byte[] reuse = null) {
             double scale = Math.Min(1, OcrEngine.MaxImageDimension / (double)Math.Max(shot.Width, shot.Height));
             int w = Math.Max(1, (int)(shot.Width * scale)), h = Math.Max(1, (int)(shot.Height * scale));
-            if (w == shot.Width && h == shot.Height) return ReadPixels(shot, 1, 1);
+            if (w == shot.Width && h == shot.Height) return ReadPixels(shot, 1, 1, reuse);
             using (var smaller = new Bitmap(w, h, PixelFormat.Format32bppArgb)) {
                 using (var g = Graphics.FromImage(smaller)) {
                     g.InterpolationMode = InterpolationMode.HighQualityBicubic;
                     g.DrawImage(shot, 0, 0, w, h);
                 }
-                return ReadPixels(smaller, shot.Width / (float)w, shot.Height / (float)h);
+                return ReadPixels(smaller, shot.Width / (float)w, shot.Height / (float)h, reuse);
             }
         }
-        static Frame ReadPixels(Bitmap image, float sx, float sy) {
+        static Frame ReadPixels(Bitmap image, float sx, float sy, byte[] reuse) {
+            int length = image.Width * image.Height * 4;
             var frame = new Frame { Width = image.Width, Height = image.Height, ScaleX = sx, ScaleY = sy,
-                Pixels = new byte[image.Width * image.Height * 4] };
+                Pixels = reuse != null && reuse.Length == length ? reuse : new byte[length] };
             var data = image.LockBits(new Rectangle(Point.Empty, image.Size), ImageLockMode.ReadOnly, PixelFormat.Format32bppArgb);
             try { Marshal.Copy(data.Scan0, frame.Pixels, 0, frame.Pixels.Length); }
             finally { image.UnlockBits(data); }

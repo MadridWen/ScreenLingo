@@ -4,6 +4,8 @@ ScreenLingo 识别并翻译屏幕文字。Windows 版可选择原文语言和目
 
 ## 下载测试版
 
+> **版本区别**　下表中的 alpha.1 支持 Windows 系统 OCR。PP-OCRv5、网页段落合并、增量识别和以下性能改进需要从当前主分支构建。使用 alpha.1 时请参考[该版安装说明](https://github.com/MadridWen/ScreenLingo/blob/v0.1.0-alpha.1/README.md)，其安装脚本不接受 `-Model ocr`。
+
 从 **Assets** 中下载对应的程序包，完整解压到当前用户可写的目录。首个测试版为 [v0.1.0-alpha.1](https://github.com/MadridWen/ScreenLingo/releases/tag/v0.1.0-alpha.1)。
 
 | 系统 | 下载文件 | 启动方式 |
@@ -87,7 +89,7 @@ sh setup-local.sh opus
 
 「设置 → 字幕与识别 → OCR 引擎」提供两种选择。Windows OCR 使用系统已安装的识别器，日语需要在 Windows「语言和区域」安装对应的 OCR 组件。「原文 OCR」默认跟随原文语言，也可手动指定系统识别器。
 
-PP-OCRv5 mobile 在 CPU 上离线识别屏幕中的日文、英文和中文，适合横排正向文字。首次在程序目录运行以下命令，再到「OCR 引擎」选择「PP-OCRv5 mobile」并保存。检测和识别权重约 20.5 MiB，位于 `models/pp-ocrv5-mobile/`。推理依赖安装在项目 Python 环境中。该模型也可独立读取图片，例如 `.\.venv\Scripts\python.exe local\ocr.py screenshot.png`。[RapidOCR 模型说明](https://rapidai.github.io/RapidOCRDocs/main/en/model_list/)
+**仅当前源码版**　PP-OCRv5 mobile 在 CPU 上离线识别屏幕中的日文、英文和中文，适合横排正向文字。首次在程序目录运行以下命令，再到「OCR 引擎」选择「PP-OCRv5 mobile」并保存。检测和识别权重约 20.5 MiB，位于 `models/pp-ocrv5-mobile/`。推理依赖安装在项目 Python 环境中。该模型也可独立读取图片，例如 `.\.venv\Scripts\python.exe local\ocr.py screenshot.png`。[RapidOCR 模型说明](https://rapidai.github.io/RapidOCRDocs/main/en/model_list/)
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File .\setup-local.ps1 -Model ocr
@@ -99,7 +101,13 @@ powershell -ExecutionPolicy Bypass -File .\setup-local.ps1 -Model ocr
 
 屏译会保留可识别的网址、邮箱、时间码、文件路径、MAC 地址、快捷键、环境变量、命令行选项、色值、数值单位、格式占位符和 HTML 标签。例如 `Press Ctrl+S to save` 里的操作说明仍会翻译，`<b>Save</b>` 中的 `Save` 也会翻译。过滤发生在发送给翻译引擎之前。异常膨胀或连续循环的译文会被抑制。[Android 本地化指南](https://developer.android.com/guide/topics/resources/localization#mark-message-parts)
 
-默认每 900 毫秒采样一次，相同画面跳过 OCR，相同原文在当前翻译会话复用译文。云端引擎仅发送识别到的文字，截图在本机内存中处理。API 密钥使用当前 Windows 用户的 DPAPI 加密保存在 `settings.json` 中。
+默认采样间隔为 900 毫秒，从一次截图开始计时。若识别超过间隔，完成后直接采集下一帧，避免积压。相同画面通常跳过 OCR。局部变化时，程序保留未变化的文字行，只识别包含变化的水平区域。遇到大范围变化、缩放画面或裁切边缘可能有文字时，会重新识别整个选区。局部更新后最迟在第 10 次采样进行全量校正。
+
+Windows 暂停后重新开始可复用内存中的译文，保存设置或退出时清空。临时网络错误、限流和部分服务端错误最多重试 3 次，每次重新检查当前画面。服务要求等待超过 5 分钟时停止并提示。大模型返回格式错误时，多条文本的批次可拆成两批重试一次。重试可能产生额外 API 费用。
+
+macOS 和 Linux 连续框选时复用翻译进程，切换模型后在下一次翻译时重新加载，空闲 5 分钟后释放。各平台本地翻译对超过 510 个输入 token 的长句进行分段，优先在标点或词边界切分。
+
+云端引擎仅发送识别到的文字，截图在本机内存中处理。API 密钥使用当前 Windows 用户的 DPAPI 加密保存在 `settings.json` 中。
 
 ### 字幕位置与字形
 
@@ -120,6 +128,10 @@ powershell -ExecutionPolicy Bypass -File .\setup-local.ps1
 ```
 
 在目标平台使用含 Tk 的 Python 3.12 构建程序包：Windows 运行 `py -3.12 packaging/package.py windows-x64`，Apple 芯片的 Mac 运行 `python3.12 packaging/package.py macos-arm64`（需 Xcode 命令行工具），Ubuntu 24.04 x86-64 运行 `python3.12 packaging/package.py linux-x64`（需 `python3-tk`）。产物保存在 `build/release/`。
+
+## 快速回归测试
+
+无需下载模型即可在仓库根目录运行 `python -m unittest discover -s tests -p "test_*.py" -v`。Windows 构建验证程序后可运行 `.\ScreenLingo.Verify.exe --offline`，检查增量识别、坐标、截图缓冲区和本机回环 HTTP 请求。PR 还会在 Linux 上打包，使用 Tesseract 和 OPUS-MT 测试真实图片翻译。
 
 ## Windows 验证
 

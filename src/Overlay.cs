@@ -18,13 +18,13 @@ namespace ScreenLingo {
             Native.Edges r; Native.GetWindowRect(Handle,out r); return Rectangle.FromLTRB(r.Left,r.Top,r.Right,r.Bottom);
         } }
         public void Dismiss() { if (Displayed) Native.ShowWindow(Handle,0); VisibleMask = null; CoversSource = false; }
-        public Frame CaptureBehindCaptions(Rectangle area) {
+        public Frame CaptureBehindCaptions(Rectangle area, byte[] reuse = null) {
             // An opaque paragraph covers the original pixels. Capture the underlying window directly.
             bool excluded = Native.SetWindowDisplayAffinity(Handle,0x11);
             if (!excluded) Native.ShowWindow(Handle,0);
             try {
                 Native.DwmFlush();
-                return Frame.Capture(area);
+                return Frame.Capture(area,null,reuse);
             } finally {
                 if (excluded) CaptureExcluded = !Native.SetWindowDisplayAffinity(Handle,0U);
                 else Native.ShowWindow(Handle,4); // SW_SHOWNOACTIVATE

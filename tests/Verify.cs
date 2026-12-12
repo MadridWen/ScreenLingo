@@ -45,11 +45,16 @@ namespace ScreenLingo {
                 return Task.FromResult(lines);
             };
             var token = CancellationToken.None;
-            var initial = await reader.Read(Sample(1),read,token);
+            var first = Sample(1);
+            var initial = await reader.Read(first,read,token);
             Check(initial.Count == 2 && calls == 1,"first frame uses full OCR");
-            var same = await reader.Read(Sample(1),read,token);
+            var duplicate = Sample(1);
+            var same = await reader.Read(duplicate,read,token);
             Check(same == null && calls == 1,"identical pixels avoid OCR");
-            var moved = await reader.Read(Sample(2),read,token);
+            Check(reader.Spare == duplicate.Pixels,"recycle the duplicate without overwriting the comparison frame");
+            duplicate.Pixels[240*4*210] = 2;
+            var moved = await reader.Read(duplicate,read,token);
+            Check(reader.Spare == first.Pixels,"rotate buffers after a changed frame");
             Check(calls == 2 && moved.Count == 2 && moved[0] == initial[0] &&
                 moved[1].Bounds.Top == 210 && moved[1].Text == "value 2","partial OCR keeps unaffected rows and offsets changed rows");
             var cleared = await reader.Read(Sample(0),read,token);

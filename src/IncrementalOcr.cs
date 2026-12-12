@@ -10,6 +10,8 @@ namespace ScreenLingo {
     // Keep unjoined OCR rows. Paragraphs can start outside a changed strip.
     internal sealed class IncrementalOcr {
         Frame previous;
+        // The capture loop is serial. Only return a buffer no longer needed for comparison.
+        public byte[] Spare { get; private set; }
         List<Line> rows;
         int sincePartial;
         const int Block = 32, Margin = 32, Refresh = 10;
@@ -62,7 +64,10 @@ namespace ScreenLingo {
 
         public async Task<List<Line>> Read(Frame frame, Func<Frame,Task<List<Line>>> recognize, CancellationToken token) {
             var strip = ChangedStrip(frame);
-            if (strip.IsEmpty) return null;
+            if (strip.IsEmpty) {
+                Spare = frame.Pixels;
+                return null;
+            }
             List<Line> result = null;
             if (strip.Height < frame.Height) {
                 var crop = new Frame { Width = frame.Width, Height = strip.Height, ScaleX = 1, ScaleY = 1,
@@ -82,6 +87,7 @@ namespace ScreenLingo {
                 result = await recognize(frame).ConfigureAwait(false);
                 sincePartial = 0;
             }
+            Spare = previous == null ? null : previous.Pixels;
             previous = frame;
             rows = result;
             return result;

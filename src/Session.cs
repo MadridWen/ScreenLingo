@@ -63,8 +63,8 @@ namespace ScreenLingo {
                     if (hidden) { overlay.Dismiss(); Native.DwmFlush(); }
                     if (mask != null) Native.DwmFlush();
                     capturing = true;
-                    Frame current = privateCapture ? overlay.CaptureBehindCaptions(area) :
-                        await Task.Run(() => Frame.Capture(area,mask),token);
+                    Frame current = privateCapture ? overlay.CaptureBehindCaptions(area,incremental.Spare) :
+                        await Task.Run(() => Frame.Capture(area,mask,incremental.Spare),token);
                     capturing = false;
                     token.ThrowIfCancellationRequested();
                     if (hidden || deferredDraw) { deferredDraw = false; Render(); }
