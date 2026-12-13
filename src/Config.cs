@@ -12,6 +12,7 @@ namespace ScreenLingo {
     internal class Config {
         public string Provider { get; set; }
         public string LocalModel { get; set; }
+        public string TranslationMode { get; set; }
         public const string M2M = "m2m100-418m-int8", Opus = "opus-mt-en-zh-int8";
         public static readonly Dictionary<string,string> LocalModels = new Dictionary<string,string> {
             {M2M,"M2M100 · 418M · INT8"}, {Opus,"OPUS-MT · 轻量 · INT8"}
@@ -26,11 +27,15 @@ namespace ScreenLingo {
         public string ChatSecret { get; set; }
         public string ChatModel { get; set; }
         public string Placement { get; set; }
+        public string CaptionBackground { get; set; }
+        public bool HoverOriginal { get; set; }
         public bool MatchColor { get; set; }
         public bool MatchFont { get; set; }
         public bool CaptureSubtitles { get; set; }
         public bool SkipTargetLanguage { get; set; }
         public bool UseTranslationTable { get; set; }
+        public bool MatchPhrases { get; set; }
+        public bool KeepHistory { get; set; }
         public TranslationTable Table { get; set; }
         public string Typeface { get; set; }
         public int FontPixels { get; set; }
@@ -51,14 +56,21 @@ namespace ScreenLingo {
         public int[] WindowPosition { get; set; }
         public bool PauseOnLock { get; set; }
         public bool BatterySaver { get; set; }
+        public bool AdaptiveSampling { get; set; }
         public bool NotifyToggle { get; set; }
         public bool NotifyFailure { get; set; }
         public bool CheckUpdates { get; set; }
         public bool FullScreen { get; set; }
+        public bool WindowMode { get; set; }
+        public Dictionary<string,AppProfile> Profiles { get; set; }
         public int[] Area { get; set; }
         public string Monitor { get; set; }
 
         public Config() {
+            AdaptiveSampling = true;
+            CaptionBackground="auto"; HoverOriginal=true;
+            KeepHistory = true;
+            TranslationMode = "balanced";
             Theme = UiLanguage = "system";
             RememberPosition = PauseOnLock = NotifyToggle = NotifyFailure = CheckUpdates = true;
             Provider = "local"; Target = "ZH-HANS"; OcrLanguage = "";
@@ -88,8 +100,15 @@ namespace ScreenLingo {
             if (File.Exists(FilePath)) File.Replace(temp, FilePath, null);
             else File.Move(temp, FilePath);
         }
-        public int SampleInterval(bool onBattery) {
+        public int SampleInterval(bool onBattery, long idleMs = 0) {
             int interval = Math.Max(250, Math.Min(10000,Interval));
+            if (AdaptiveSampling && Placement=="game") {
+                interval=Math.Max(250,Math.Min(500,interval/2));
+            } else if (AdaptiveSampling) {
+                if (idleMs >= 30000) interval = Math.Max(interval,2500);
+                else if (idleMs >= 5000) interval = Math.Max(interval,1500);
+                else if (idleMs < 1500) interval = Math.Max(250,interval/2);
+            }
             return BatterySaver && onBattery ? interval * 2 : interval;
         }
         public static string Seal(string value) {

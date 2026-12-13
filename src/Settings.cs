@@ -55,10 +55,13 @@ namespace ScreenLingo {
         readonly Config result;
         readonly Func<Config,string> apply;
         readonly ComboBox provider, localModel, source, target, ocrEngine, ocr, placement, font;
+        readonly ComboBox translationMode;
         string languageMode, preferredSource, preferredTarget, shownSource, shownTarget;
         readonly TextBox deepUrl, deepKey, chatUrl, chatKey, chatModel, toggleKey, panelKey;
         readonly NumericUpDown interval, px, dx, dy;
         readonly CheckBox color, matchFont, captureSubtitles, skipTarget;
+        readonly ComboBox background;
+        readonly CheckBox hover;
         readonly Panel engines = new Panel();
         readonly Label feedback;
         readonly TableLayoutPanel localForm, deepForm, chatForm;
@@ -66,16 +69,21 @@ namespace ScreenLingo {
         readonly Button testConnection = Ui.Button(Ui.T("测试连接","Test"),false);
         readonly Label connectionStatus = new Label { Dock = DockStyle.Fill, Padding = new Padding(10,0,0,0), TextAlign = ContentAlignment.MiddleLeft };
         CancellationTokenSource pendingTest;
-        public Settings(Config original, Func<Config,string> save) {
+        readonly bool editingProfile;
+        public Settings(Config original, Func<Config,string> save,string application=null,Action beforeInstall=null) {
+            this.beforeInstall=beforeInstall;
+            editingProfile=application!=null;
             result = original.Copy(); apply = save; Text = Ui.T("屏译 · 设置","ScreenLingo · Settings");
             Font = new Font("Microsoft YaHei UI",10); AutoScaleMode = AutoScaleMode.Dpi;
             AutoScaleDimensions = new SizeF(96,96); ClientSize = new Size(690,600); MinimumSize = new Size(570,450);
             StartPosition = FormStartPosition.CenterParent; MinimizeBox = false; MaximizeBox = false; ShowInTaskbar = false;
             BackColor = Ui.Paper; Padding = new Padding(16);
             var tabs = new TabControl { Dock = DockStyle.Fill };
-            BuildGeneral(Page(tabs,Ui.T("常规","General")));
+            var generalPage=Page(tabs,Ui.T("常规","General"));
+            BuildGeneral(generalPage);
             var enginePage = Page(tabs,Ui.T("翻译引擎","Translation"));
-            Page(tabs,Ui.T("翻译对照表","Table")).Controls.Add(new TranslationTablePanel(result));
+            var tablePage=Page(tabs,Ui.T("翻译对照表","Table"));
+            tablePage.Controls.Add(new TranslationTablePanel(result));
             var stylePage = Page(tabs,Ui.T("字幕与识别","OCR / captions")); var keyPage = Page(tabs,Ui.T("快捷键","Shortcuts"));
             var table = Grid(enginePage);
             provider = Ui.Choices(new Dictionary<string,string> {{"local",Ui.T("本地模型 · 离线","Local model · Offline")},{"deepl","DeepL 翻译 API"},{"chat",Ui.T("大模型 API · OpenAI 兼容","Chat API · OpenAI compatible")}},original.Provider);
@@ -92,6 +100,16 @@ namespace ScreenLingo {
             localForm = Grid(engines);
             localModel = Ui.Choices(Config.LocalModels,original.LocalModel);
             Row(localForm,Ui.T("本地模型","Local model"),localModel);
+            translationMode=Ui.Choices(new Dictionary<string,string> {
+                {"balanced",T("均衡（默认）","Balanced (default)")},
+                {"fast",T("极速 · 优先降低延迟","Fast · lower latency")},
+                {"quality",T("精细 · 比较更多候选译文","Thorough · more candidates")}
+            },original.TranslationMode);
+            Row(localForm,T("翻译模式","Decoding"),translationMode);
+            Row(localForm,T("模型文件","Model files"),ActionButton(T("安装或校验模型…","Install or verify…"),delegate {
+                using (var manager=new ModelManager(Ui.Value(localModel)==Config.Opus ? "opus" : "m2m100",beforeInstall))
+                    manager.ShowDialog(this);
+            }));
             deepForm = Grid(engines); chatForm = Grid(engines);
             deepUrl = Field(deepForm,Ui.T("接口地址","Endpoint"),original.DeepLUrl,false);
             deepKey = Field(deepForm,Ui.T("API 密钥","API key"),Config.Unseal(original.DeepLSecret),true);
@@ -113,18 +131,26 @@ namespace ScreenLingo {
                 {"windows","Windows OCR"}, {"local",Ui.T("PP-OCRv5 mobile · 本地模型（中 / 日 / 英）","PP-OCRv5 mobile · ZH / JA / EN")}
             },original.UseLocalOcr ? "local" : "windows");
             Row(style,Ui.T("OCR 引擎","OCR engine"),ocrEngine);
-            var langs = new Dictionary<string,string> {{"",Ui.T("跟随原文语言（默认优先英语）","Follow source (English by default)")}};
+            var langs = new Dictionary<string,string> {{"",Ui.T("自动（译为中文时兼顾中英混排）","Auto (mixed EN/ZH for Chinese targets)")}};
             foreach (var l in OcrEngine.AvailableRecognizerLanguages) langs[l.LanguageTag] = l.NativeName + " · " + l.LanguageTag;
             ocr = Ui.Choices(langs,original.OcrLanguage); Row(style,Ui.T("原文 OCR","OCR language"),ocr);
             ocr.Enabled = !original.UseLocalOcr;
             ocrEngine.SelectedIndexChanged += delegate { ocr.Enabled = Ui.Value(ocrEngine) == "windows"; };
             interval = Number(style,Ui.T("采样间隔（毫秒）","Interval (ms)"),250,10000,original.Interval);
-            placement = Ui.Choices(new Dictionary<string,string>{{"auto",Ui.T("自动 · 拥挤时原位显示","Auto · inline if crowded")},{"inline",Ui.T("原位显示（适合网页）","Inline (web pages)")},{"below",Ui.T("原文下方","Below")},{"above",Ui.T("原文上方","Above")},{"right",Ui.T("原文右侧","Right")}},original.Placement);
+            placement = Ui.Choices(new Dictionary<string,string>{{"auto",Ui.T("自动 · 拥挤时原位显示","Auto · inline if crowded")},{"inline",Ui.T("原位显示（适合网页）","Inline (web pages)")},{"game",T("游戏字幕 · 底部居中","Game dialogue · bottom center")},{"below",Ui.T("原文下方","Below")},{"above",Ui.T("原文上方","Above")},{"right",Ui.T("原文右侧","Right")}},original.Placement);
             Row(style,Ui.T("译文位置","Position"),placement);
+            var gameHint=Ui.Label(T("高度 ≥ 400 像素时只识别底部 40%，显示至多三段对白。",
+                "At 400 px or taller, scan the bottom 40%. Up to 3 captions."),9,Ui.Muted,false);
+            Wide(style,gameHint);
+            background=Ui.Choices(new Dictionary<string,string>{
+                {"auto",T("自动 · 低对比度时添加底色","Auto · add a panel for low contrast")},
+                {"panel",T("始终使用半透明底色","Translucent panel")},
+                {"outline",T("仅描边","Outline only")}},original.CaptionBackground);
+            Row(style,T("浮动字幕背景","Background"),background);
+            hover=new CheckBox { Text=T("悬停时暂时隐藏该条字幕","Hide caption while hovering"),Checked=original.HoverOriginal,AutoSize=true };
+            Row(style,T("查看原文","Reveal source"),hover);
             dx = Number(style,Ui.T("水平偏移（像素）","X offset (px)"),-2000,2000,original.OffsetX);
             dy = Number(style,Ui.T("垂直偏移（像素）","Y offset (px)"),-2000,2000,original.OffsetY);
-            dx.Enabled = dy.Enabled = Ui.Value(placement)!="inline";
-            placement.SelectedIndexChanged += delegate { dx.Enabled = dy.Enabled = Ui.Value(placement)!="inline"; };
             font = new ComboBox { DropDownStyle = ComboBoxStyle.DropDown };
             using (var families = new System.Drawing.Text.InstalledFontCollection())
                 foreach (var f in families.Families) font.Items.Add(f.Name);
@@ -134,6 +160,15 @@ namespace ScreenLingo {
             px = Number(style,Ui.T("字号（0 为跟随原文）","Size (0 = auto)"),0,96,original.FontPixels);
             color = new CheckBox { Text = Ui.T("采样原文字色","Match text color"), Checked = original.MatchColor, AutoSize = true };
             Row(style,Ui.T("文字颜色","Color"),color);
+            Action layout=delegate {
+                bool game=Ui.Value(placement)=="game", inline=Ui.Value(placement)=="inline";
+                dx.Enabled=dy.Enabled=!inline;
+                background.Enabled=!game && !inline;
+                color.Enabled=matchFont.Enabled=!game;
+                gameHint.Visible=game;
+            };
+            placement.SelectedIndexChanged+=delegate { layout(); };
+            layout();
             var keys = Grid(keyPage);
             toggleKey = Field(keys,Ui.T("开始 / 暂停","Start / pause"),original.ToggleKey,false);
             panelKey = Field(keys,Ui.T("打开控制台","Open panel"),original.PanelKey,false);
@@ -151,6 +186,20 @@ namespace ScreenLingo {
                 form.RowCount++;
             }
             ShowProvider();
+            if (editingProfile) {
+                Text=T("应用配置 · ","App profile · ")+application;
+                foreach (var page in new[]{generalPage,tablePage,keyPage}) {
+                    tabs.TabPages.Remove(page); page.Dispose();
+                }
+                tabs.SelectedTab=enginePage;
+                provider.Enabled=captureSubtitles.Enabled=false;
+                deepForm.Enabled=chatForm.Enabled=false;
+                connectionRow.Visible=false;
+                var reset=ActionButton(T("移除本应用配置，使用全局设置","Remove profile and use global settings"),delegate {
+                    DialogResult=DialogResult.Retry;
+                });
+                reset.Dock=DockStyle.Bottom; enginePage.Controls.Add(reset);
+            }
             Ui.Style(this);
         }
         static TabPage Page(TabControl tabs, string title) {
@@ -208,6 +257,7 @@ namespace ScreenLingo {
         void ReadEngineSettings(Config settings) {
             settings.Provider = Ui.Value(provider);
             settings.LocalModel = Ui.Value(localModel);
+            settings.TranslationMode = Ui.Value(translationMode);
             settings.SourceLanguage = Ui.Value(source);
             settings.Target = TargetValue();
             if (settings.Target.Length == 0) throw new InvalidOperationException(Ui.T("请输入目标语言或语言代码。","Enter a target language or code."));
@@ -267,13 +317,16 @@ namespace ScreenLingo {
             result.OcrLanguage = Ui.Value(ocr); result.Interval = (int)interval.Value;
             result.UseLocalOcr = Ui.Value(ocrEngine) == "local";
             result.Placement = Ui.Value(placement); result.OffsetX = (int)dx.Value; result.OffsetY = (int)dy.Value;
+            result.CaptionBackground=Ui.Value(background); result.HoverOriginal=hover.Checked;
             result.FontPixels = (int)px.Value; result.MatchColor = color.Checked; result.Typeface = font.Text.Trim();
             result.MatchFont = matchFont.Checked;
             result.CaptureSubtitles = captureSubtitles.Checked;
             result.SkipTargetLanguage = skipTarget.Checked;
             if (String.IsNullOrEmpty(result.Typeface)) result.Typeface = "Microsoft YaHei UI";
-            result.ToggleKey = toggleKey.Text.Trim(); result.PanelKey = panelKey.Text.Trim();
-            ReadGeneral();
+            if (!editingProfile) {
+                result.ToggleKey = toggleKey.Text.Trim(); result.PanelKey = panelKey.Text.Trim();
+                ReadGeneral();
+            }
         }
         void Commit() {
             try {

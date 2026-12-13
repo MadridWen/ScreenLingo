@@ -24,7 +24,13 @@ namespace ScreenLingo {
             RowStyles.Add(new RowStyle(SizeType.Absolute,32));
             RowStyles.Add(new RowStyle(SizeType.Percent,100));
             use.CheckedChanged += delegate { draft.UseTranslationTable = use.Checked; };
-            Controls.Add(use,0,0);
+            var options=new FlowLayoutPanel { Dock=DockStyle.Fill, AutoSize=true };
+            var phrases=new CheckBox { Text=Ui.T("同时匹配句内词组（拆分送译）","Match phrases (splits sentences)"),
+                AutoSize=true,ForeColor=Ui.Ink,Checked=draft.MatchPhrases,Enabled=draft.UseTranslationTable };
+            phrases.CheckedChanged+=delegate { draft.MatchPhrases=phrases.Checked; };
+            use.CheckedChanged+=delegate { phrases.Enabled=use.Checked; };
+            options.Controls.AddRange(new Control[]{use,phrases});
+            Controls.Add(options,0,0);
             var hint = Ui.Label(Ui.T("整段匹配，忽略大小写和多余空格。未命中时自动翻译。\r\n请用 UTF-8 保存。CSV、TSV 分两列，TXT 用原文=译文。","Match entire segments, ignoring case and extra spaces.\r\nUse UTF-8 CSV, TSV or TXT (source=translation)."),9,Ui.Muted,false);
             hint.Dock=DockStyle.Fill; hint.Margin=new Padding(3,4,3,9);
             Controls.Add(hint,0,1);

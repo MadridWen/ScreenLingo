@@ -34,6 +34,10 @@ namespace ScreenLingo {
             return frame;
         }
         static async Task Offline() {
+            LiveChecks();
+            CaptionChecks();
+            WorkflowChecks();
+            await RegionChecks();
             GeneralChecks();
             ParagraphChecks();
             TableChecks();
@@ -44,7 +48,7 @@ namespace ScreenLingo {
                 var lines = new List<Line>();
                 if (frame.Height == 480) lines.Add(WebRow("unchanged",10,30,100));
                 int pixel = Array.FindIndex(frame.Pixels,b => b != 0);
-                if (pixel >= 0) lines.Add(WebRow("value " + frame.Pixels[pixel],10,pixel/(240*4),120));
+                if (pixel >= 0) lines.Add(WebRow("value " + frame.Pixels[pixel],10,pixel/(frame.Width*4),120));
                 return Task.FromResult(lines);
             };
             var token = CancellationToken.None;
@@ -78,6 +82,46 @@ namespace ScreenLingo {
             await MockService(true);
             await MockService(false);
         }
+        static Frame Markers(params Point[] marks) {
+            var f=new Frame { Width=1024,Height=640,ScaleX=1,ScaleY=1,Pixels=new byte[1024*640*4] };
+            foreach (var p in marks) f.Pixels[4*(p.Y*f.Width+p.X)]=1;
+            return f;
+        }
+        static async Task RegionChecks() {
+            var token=CancellationToken.None;
+            var reader=new IncrementalOcr();
+            var first=new Point(180,87); var last=new Point(900,530); var middle=new Point(490,260);
+            Func<Frame,Task<List<Line>>> read=f=>{
+                var found=new List<Line>();
+                for (int i=0;i<f.Pixels.Length;i+=4)
+                    if (f.Pixels[i]!=0) found.Add(WebRow("marker",i/4%f.Width,i/4/f.Width,25));
+                return Task.FromResult(found);
+            };
+            var original=await reader.Read(Markers(middle),read,token);
+            var updated=await reader.Read(Markers(first,middle,last),read,token);
+            Check(reader.PartialRegions==2 && updated.Count==3 && updated[0].Bounds.Location==first &&
+                updated[1]==original[0] && updated[2].Bounds.Location==last,"two distant crops restore both axes and keep unchanged text");
+            Check(reader.ProcessedPixels<1024*640/10,"sparse changes process under 10 percent of this frame");
+            var cleared=await reader.Read(Markers(middle),read,token);
+            Check(cleared.Count==1 && cleared[0]==original[0],"two separated deletions clear stale captions");
+            int calls=0;
+            var retry=await reader.Read(Markers(first,middle,last),f=>{
+                if (++calls==2) return Task.FromResult(new List<Line>{WebRow("cut",1,20,20)});
+                return read(f);
+            },token);
+            Check(reader.FellBack && calls==3 && retry.Count==3 && reader.ProcessedPixels>1024*640,
+                "horizontal crop edge discards all tentative results and retries once");
+            var dense=Markers();
+            for (int y=0;y<640;y+=32)
+                for (int x=0;x<1024;x+=128) dense.Pixels[(y*1024+x)*4]=1;
+            await reader.Read(dense,read,token);
+            Check(reader.PartialRegions==0 && reader.ProcessedPixels==1024*640,"large changes use a single full pass");
+            reader=new IncrementalOcr();
+            await reader.Read(Markers(),f=>Task.FromResult(new List<Line>{WebRow("wide",40,83,680)}),token);
+            int width=0;
+            await reader.Read(Markers(first),f=>{ width=f.Width; return read(f); },token);
+            Check(width>=680 && width<1024,"extend a crop to include a whole previous line");
+        }
         static Bitmap Fixture(string first = "Open settings", string second = "Save changes") {
             var b = new Bitmap(540,170);
             using (var g = Graphics.FromImage(b))
@@ -88,6 +132,38 @@ namespace ScreenLingo {
                 g.DrawString(second,font,brush,18,94);
             }
             return b;
+        }
+        static void LiveChecks() {
+            var cfg=new Config { Interval=900 };
+            var installed=new[]{"en-GB","zh-Hant-TW","zh-Hans-CN"};
+            Check(Recognition.MixedLanguage(cfg,installed)=="zh-Hans-CN" &&
+                Recognition.MixedLanguage(cfg,new[]{"en-GB"})==null,"prefer matching Chinese OCR when installed");
+            Check(Recognition.MixedLanguage(new Config { OcrLanguage="en-GB" },installed)==null &&
+                Recognition.MixedLanguage(new Config { SourceLanguage="JA" },installed)==null,"keep explicit OCR and non-English source choices");
+            Check(cfg.SampleInterval(false)==450 && cfg.SampleInterval(false,5000)==1500 &&
+                cfg.SampleInterval(false,30000)==2500,"adaptive sampling ramps down when idle");
+            cfg.AdaptiveSampling=false;
+            Check(cfg.SampleInterval(false,60000)==900,"manual sampling remains fixed");
+            var cache=new TranslationCache();
+            cache.Put("a","1",2); cache.Put("b","2",2); cache.Touch("a"); cache.Put("c","3",2);
+            Check(cache.Entries.ContainsKey("a") && !cache.Entries.ContainsKey("b"),"evict least recently used translation");
+            var edited=cfg.Copy(); edited.Theme="dark";
+            Check(TranslationCache.Compatible(cfg,edited),"appearance edits preserve translations");
+            edited.TranslationMode="fast";
+            Check(!TranslationCache.Compatible(cfg,edited),"decoding change invalidates local model and translations");
+            edited.TranslationMode=cfg.TranslationMode;
+            edited.Target="JA";
+            Check(!TranslationCache.Compatible(cfg,edited),"new language resets translation memory");
+            var first=new[]{WebRow("Price 10",10,30,100)};
+            Check(Session.SameLines(first,new[]{WebRow("Price 10",12,31,100)}) &&
+                !Session.SameLines(first,new[]{WebRow("Price 11",12,31,100)}) &&
+                !Session.SameLines(first,new[]{WebRow("Price 10",13,31,100)}),"ignore small jitter but keep number and position changes");
+            var remote=new Config { Provider="chat", ChatModel="demo", ChatUrl="http://example.org/api" };
+            bool blocked=false;
+            try { Translator.Validate(remote); } catch (InvalidOperationException) { blocked=true; }
+            Check(blocked,"remote HTTP is rejected");
+            remote.ChatUrl="http://localhost:8000/api";
+            Translator.Validate(remote);
         }
         static void LocalOcrChecks() {
             LocalOcr.Validate();
@@ -112,17 +188,48 @@ namespace ScreenLingo {
                     "real OCR uses the custom caption and only queues the unmatched sentence");
                 g.Clear(Color.White);
                 Check(worker.Read(Frame.FromBitmap(image),false,null,CancellationToken.None).Count==0,"blank frame clears local OCR results");
+                RealRegionChecks(f=>Task.FromResult(worker.Read(f,false,null,CancellationToken.None)),"PP-OCRv5").GetAwaiter().GetResult();
             }
+        }
+        static Frame PageFrame(bool changed) {
+            using (var image=new Bitmap(1600,900))
+            using (var g=Graphics.FromImage(image))
+            using (var font=new Font("Segoe UI",26,GraphicsUnit.Pixel)) {
+                g.Clear(Color.White);
+                g.DrawString(changed ? "Open settings" : "Save changes",font,Brushes.Black,90,100);
+                g.DrawString("Recent files",font,Brushes.Black,640,420);
+                g.DrawString(changed ? "Save changes" : "Open settings",font,Brushes.Black,1280,740);
+                return Frame.FromBitmap(image);
+            }
+        }
+        static async Task RealRegionChecks(Func<Frame,Task<List<Line>>> recognize,string name) {
+            var reader=new IncrementalOcr();
+            var a=PageFrame(false); var b=PageFrame(true);
+            await reader.Read(a,recognize,CancellationToken.None);
+            var watch=System.Diagnostics.Stopwatch.StartNew();
+            var result=await reader.Read(b,recognize,CancellationToken.None);
+            var partial=watch.ElapsedMilliseconds;
+            watch.Restart();
+            var baseline=await recognize(b);
+            Console.WriteLine("{0} 1600x900: partial {1} ms, full {2} ms, {3} pixels",name,partial,watch.ElapsedMilliseconds,reader.ProcessedPixels);
+            Check(reader.PartialRegions==2 && result.Count==3 && result.Select(l=>l.Text).SequenceEqual(baseline.Select(l=>l.Text)),
+                "two real crops agree with full "+name);
+            Check(result.Zip(baseline,(l,r)=>Math.Abs(l.Bounds.Left-r.Bounds.Left)<=5 && Math.Abs(l.Bounds.Top-r.Bounds.Top)<=5).All(x=>x),
+                "real partial OCR restores desktop-relative text positions");
         }
         static async Task Core() {
             var config = new Config();
             var engine = Recognition.Engine("");
             Console.WriteLine("OCR " + engine.RecognizerLanguage.LanguageTag);
+            await RealRegionChecks(f=>Recognition.Read(engine,f,false),"Windows OCR");
             FilterChecks();
             ParagraphChecks();
-            using (var bilingual = Fixture("已经是中文","Open settings")) {
+            if (!Windows.Media.Ocr.OcrEngine.AvailableRecognizerLanguages.Any(l=>l.LanguageTag.StartsWith("zh-",StringComparison.OrdinalIgnoreCase)))
+                Console.WriteLine("SKIP bilingual Windows OCR fixture (Chinese OCR not installed)");
+            else using (var bilingual = Fixture("已经是中文","Open settings")) {
                 var reader = new TargetLanguage("ZH-HANS");
-                var parts = await Recognition.Read(engine,Frame.FromBitmap(bilingual),false,reader);
+                var mixed = Recognition.Engine(config);
+                var parts = await Recognition.Read(mixed,Frame.FromBitmap(bilingual),false,reader);
                 Check(parts.Any(l => l.SkipTranslation && l.Text.Any(c => c >= 0x4e00 && c <= 0x9fff)) &&
                     parts.Where(l => !l.SkipTranslation).Select(l => l.Text).SequenceEqual(new[]{"Open settings"}),
                     "shared OCR pipeline sends only English content for a Chinese target");
@@ -232,7 +339,7 @@ namespace ScreenLingo {
                 Theme="dark",UiLanguage="en",AlwaysOnTop=true,BatterySaver=true,CheckUpdates=false,
                 DeepLSecret="private-1",ChatSecret="private-2",ChatUrl="https://example.org/private-3",
                 Table=TranslationTable.Parse("custom.txt","hello=你好"),UseTranslationTable=true };
-            Check(source.SampleInterval(true)==1800 && source.SampleInterval(false)==900 && old.SampleInterval(true)==900,
+            Check(source.SampleInterval(true,2000)==1800 && source.SampleInterval(false,2000)==900 && old.SampleInterval(true,2000)==900,
                 "power saving halves capture rate only on battery");
             string encoded=Preferences.Export(source);
             Check(!encoded.Contains("private-") && !encoded.Contains("Secret") && !encoded.Contains("StartAtLogin") &&
@@ -253,6 +360,106 @@ namespace ScreenLingo {
                 "{\"tag_name\":\"v1.0.0\",\"draft\":true},{\"tag_name\":\"bad\"}]";
             Check(Updates.Newer("0.1.0-alpha.2",tags)=="v0.1.0-alpha.10" && Updates.Newer("0.1.0",tags)==null &&
                 Updates.Newer("0.1.0-beta.1",tags)==null,"update checks compare numeric pre-release versions and ignore drafts");
+        }
+        static void CaptionChecks() {
+            var defaults=Config.Serializer().Deserialize<Config>("{}");
+            Check(defaults.CaptionBackground=="auto" && defaults.HoverOriginal,"old settings acquire caption defaults");
+            foreach (var paper in new[]{Color.White,Color.Black,Color.Gray,Color.Yellow,Color.DarkSlateBlue}) {
+                var ink=CaptionLayout.Readable(paper,paper);
+                Check(CaptionLayout.Contrast(ink,paper)>=4.5,"readable text against "+paper.Name);
+            }
+            Check(CaptionLayout.Readable(Color.DarkBlue,Color.White)==Color.DarkBlue,"keep high-contrast source color");
+            var sample=new Frame { Width=64,Height=32,ScaleX=2,ScaleY=2,Pixels=new byte[64*32*4] };
+            var region=new Rectangle(-100,30,128,64);
+            Check(CaptionLayout.NeedsPanel(sample,region,region,Color.Black,Color.White) &&
+                !CaptionLayout.NeedsPanel(sample,region,region,Color.White,Color.White),
+                "scaled destination pixels override the source background");
+            Check(!CaptionLayout.NeedsPanel(sample,region,new Rectangle(80,40,10,10),Color.Black,Color.White),
+                "outside the selected area use only source colors");
+            var screen=new Rectangle(-900,50,900,600);
+            var src=new Rectangle(-520,250,120,24);
+            var obstacles=new List<Rectangle>{src,new Rectangle(-530,210,155,38),new Rectangle(-530,276,155,38)};
+            var box=Overlay.Place(src,new Size(140,30),screen,obstacles,defaults);
+            Check(screen.Contains(box) && !obstacles.Any(r=>r.IntersectsWith(box)) && box.Left>=src.Right,
+                "use free space beside text when both vertical positions are blocked");
+            obstacles.Add(box);
+            var other=Overlay.Place(src,new Size(140,30),screen,obstacles,defaults);
+            Check(other.Right<=src.Left && !obstacles.Any(r=>r.IntersectsWith(other)),"avoid reserved caption bounds on negative-coordinate screens");
+            var area=CaptionLayout.CaptureArea(screen,true);
+            Check(area==new Rectangle(-900,410,900,240) && CaptionLayout.CaptureArea(area,true)==area &&
+                CaptionLayout.CaptureArea(screen,false)==screen,"game capture uses bottom band and preserves a manual short region");
+            var small=new Size(300,45);
+            var centered=CaptionLayout.GameBox(area,small,defaults);
+            Check(area.Contains(centered) && centered.Left==area.Left+300 && centered.Bottom<area.Bottom,"center game dialogue above bottom edge");
+            var cfg=defaults.Copy(); cfg.OffsetX=-2000; cfg.OffsetY=2000;
+            Check(area.Contains(CaptionLayout.GameBox(area,small,cfg)),"game offsets stay within capture area");
+            var dialogue=CaptionLayout.Dialogue(new[]{WebRow("Corner",0,220,40),WebRow("one",330,145,210),
+                WebRow("two",330,172,210),WebRow("three",330,200,210),WebRow("Menu",330,12,210)},area.Width);
+            Check(dialogue.Select(l=>l.Text).SequenceEqual(new[]{"one","two","three"}),"game dialogue skips corner UI and limits the group");
+            using (var b=new Bitmap(1,1))
+            using (var g=Graphics.FromImage(b))
+            using (var font=new Font("Segoe UI",38,GraphicsUnit.Pixel))
+            using (var fmt=new StringFormat { Trimming=StringTrimming.EllipsisCharacter }) {
+                float px;
+                const string text="Read all the instructions before you continue to the next chapter.";
+                var size=CaptionLayout.Wrap(g,font,text,new Size(250,86),fmt,out px);
+                Check(px>=10 && px<38 && size.Height<=86 && size.Width<=250,"reduce font size and wrap long subtitles");
+                using (var fitted=new Font(font.FontFamily,px,font.Style,GraphicsUnit.Pixel)) {
+                    int chars,rows;
+                    g.MeasureString(text,fitted,new SizeF(size.Width,size.Height),fmt,out chars,out rows);
+                    Check(rows>1 && chars==text.Length,"wrapped subtitle keeps all characters");
+                }
+            }
+        }
+        static void WorkflowChecks() {
+            var cfg=new Config { UseTranslationTable=true,MatchPhrases=true,
+                Table=TranslationTable.Parse("names.txt","New=新\nNew Game=新游戏\nSave=保存\n背包=Inventory") };
+            var lines=new List<Line> {WebRow("Open NEW   Game and Save!",0,0,400)};
+            var prepared=Session.PrepareLines(lines,cfg);
+            var cache=new Dictionary<string,string>();
+            Check(Session.Missing(prepared,cfg,cache).SequenceEqual(new[]{"Open","and"}) && prepared[0].Caption(cache)==null,
+                "send only untranslated gaps and wait for a complete caption");
+            cache["Open"]="打开"; cache["and"]="并";
+            Check(prepared[0].Caption(cache)=="打开 新游戏 并 保存!","longest phrase wins with punctuation intact");
+            Check(cfg.Table.Split("Saved Newbie",s=>true)==null && cfg.Table.Split("打开背包",s=>true).Last().Literal=="Inventory",
+                "phrase matching respects Latin boundaries and adjacent CJK text");
+            cfg.MatchPhrases=false;
+            Check(Session.PrepareLines(lines,cfg)[0].Parts==null,"turn off phrase splitting without stale overrides");
+            var key=AppProfile.Key(@"C:\Demo\Reader.exe","local");
+            var app=cfg.Copy(); app.Interval=300; app.TranslationMode="fast"; app.Target="JA"; app.ChatSecret="never-copy";
+            app.Placement="game"; app.CaptionBackground="panel"; app.HoverOriginal=false;
+            var saved=AppProfile.Update(cfg,key,app);
+            var json=Config.Serializer().Serialize(saved);
+            var loaded=Config.Serializer().Deserialize<Config>(json);
+            var active=AppProfile.Resolve(loaded,key);
+            Check(active.Placement=="game" && active.CaptionBackground=="panel" && !active.HoverOriginal && cfg.HoverOriginal,
+                "caption styles round trip per application");
+            Check(active.SampleInterval(false,60000)==250 && active.SampleInterval(false,0)==250,
+                "game mode keeps polling after gaps between dialogue");
+            Check(active.Interval==300 && active.TranslationMode=="fast" && active.Target=="JA" && cfg.Profiles==null &&
+                !json.Contains("Reader.exe") && !json.Contains("never-copy"),"persist per-app preferences without paths or keys");
+            Check(AppProfile.Resolve(loaded,AppProfile.Key(@"C:\Demo\Reader.exe","chat"))==loaded &&
+                AppProfile.Update(loaded,key,null).Profiles.Count==0 && loaded.Profiles.Count==1,
+                "profiles are scoped by provider and can be removed independently");
+            Check(!Preferences.Export(saved).Contains(key) && Preferences.Import(Preferences.Export(cfg),saved).Profiles.ContainsKey(key),
+                "backup import preserves machine-local profiles");
+            saved.KeepHistory=false;
+            Check(!Preferences.Export(cfg).Contains("KeepHistory") && !Preferences.Import(Preferences.Export(cfg),saved).KeepHistory,
+                "import cannot re-enable history");
+            var history=new TranslationHistory();
+            for (int i=0;i<202;i++) {
+                var line=WebRow("source "+i,0,0,80); line.TableTranslation="target "+i;
+                history.Record(new[]{line,line},cache);
+            }
+            Check(history.Items.Count==200 && history.Items[0].Item2=="target 201" && history.Items.Last().Item1=="source 2",
+                "bounded history keeps newest unique captions");
+            history.Clear();
+            Check(history.Items.Count==0,"clear in-memory history");
+            foreach (string id in new[]{"opus","m2m100","ocr"}) {
+                var command=ModelManager.Command(id,true);
+                Check(command.Arguments.Contains("--verify-only") && !command.Arguments.Contains("setup-local") &&
+                    ModelManager.Command(id,false).Arguments.EndsWith("-Model "+id),"separate verification and installation for "+id);
+            }
         }
         static void SettingsChecks() {
             Application.EnableVisualStyles();
@@ -278,8 +485,26 @@ namespace ScreenLingo {
                     Descendants(form).OfType<Button>().Single(b=>b.Text==Ui.T("保存","Save")).PerformClick();
                     Check(saved!=null && saved.StartAtLogin && saved.StartInTray && saved.AutoTranslate && saved.CloseToTray &&
                         saved.TranslateInTray && saved.AlwaysOnTop && !saved.RememberPosition && !saved.PauseOnLock &&
-                        saved.BatterySaver && !saved.NotifyToggle && !saved.NotifyFailure && !saved.CheckUpdates &&
+                        saved.BatterySaver && !saved.NotifyToggle && !saved.NotifyFailure && !saved.CheckUpdates && !saved.KeepHistory &&
                         !cfg.StartAtLogin && !cfg.AutoTranslate,"general settings save to draft only "+lang);
+                }
+                saved=null;
+                using (var form=new Settings(cfg,c=>{saved=c;return null;},"Reader.exe")) {
+                    form.StartPosition=FormStartPosition.Manual; form.Location=new Point(-10000,-10000);
+                    form.Show(); Application.DoEvents();
+                    Check(Descendants(form).OfType<TabControl>().Single().TabPages.Count==2,"profile editor only shows translation and OCR "+lang);
+                    Descendants(form).OfType<Button>().Single(b=>b.Text==Ui.T("保存","Save")).PerformClick();
+                    Check(saved!=null && saved.Provider=="chat","profile settings save "+lang);
+                }
+                var history=new TranslationHistory();
+                history.Items.Add(Tuple.Create("sample","示例"));
+                using (var dialog=new HistoryDialog(history)) {
+                    dialog.StartPosition=FormStartPosition.Manual; dialog.Location=new Point(-10000,-10000);
+                    dialog.Show(); Application.DoEvents();
+                    Check(Descendants(dialog).OfType<Button>().Single(b=>b.Text==Ui.T("复制译文","Copy translation")).Enabled,
+                        "history selects first caption "+lang);
+                    Descendants(dialog).OfType<Button>().Single(b=>b.Text==Ui.T("清空历史","Clear history")).PerformClick();
+                    Check(history.Items.Count==0,"history dialog clears entries "+lang);
                 }
             }
         }
@@ -439,6 +664,14 @@ namespace ScreenLingo {
                     try {
                         await Task.Delay(1700); form.BringToFront(); form.Activate(); form.Refresh(); Native.DwmFlush();
                         var area = form.RectangleToScreen(new Rectangle(0,0,540,170));
+                        var tracked=new WindowTarget(form.Handle,form.Text);
+                        Check(!tracked.Closed && tracked.Area()==area,"track foreground client bounds");
+                        form.Left+=12;
+                        Check(tracked.Area().Left==area.Left+12,"follow moved client");
+                        form.Left-=12;
+                        form.ClientSize=new Size(550,180);
+                        Check(tracked.Area().Size==form.ClientSize,"follow resized client");
+                        form.ClientSize=area.Size; form.Refresh(); Native.DwmFlush();
                         Frame frame = null;
                         List<Line> lines = null;
                         var engine = Recognition.Engine("");
@@ -480,9 +713,41 @@ namespace ScreenLingo {
                         Check(overlay.Bounds==originalBounds && overlay.CoversSource &&
                             ChangedPixels(frame,Frame.Capture(area),area,originalBounds)>40,"inline caption stays inside original text");
                         Check(frame.SameImage(overlay.CaptureBehindCaptions(area)),"private capture reads through an opaque inline caption");
+                        var hoverAt=new Point(originalBounds.Left+3,originalBounds.Top+3);
+                        Check(!overlay.UpdateHover(hoverAt),"passing pointer does not hide a caption instantly");
+                        await Task.Delay(300);
+                        Check(overlay.UpdateHover(hoverAt),"hover dwell triggers a redraw");
+                        overlay.DrawLines(area,lines,sampleTranslations,cfg); Native.DwmFlush();
+                        Check(!overlay.Displayed && frame.SameImage(Frame.Capture(area)),"hover reveals the underlying original");
+                        Check(overlay.UpdateHover(new Point(area.Right,area.Bottom)),"leaving a hidden caption restores it");
+                        overlay.DrawLines(area,lines,sampleTranslations,cfg); Native.DwmFlush();
+                        Check(overlay.Displayed && overlay.Bounds==originalBounds,"hover restore keeps original placement");
                         form.BackgroundImage=null; form.Refresh(); Native.DwmFlush();
                         Check(!frame.SameImage(overlay.CaptureBehindCaptions(area)),"private capture sees changes behind the inline caption");
                         form.BackgroundImage=bitmap; form.Refresh(); Native.DwmFlush();
+                        cfg.Placement="game";
+                        overlay.DrawLines(area,lines,sampleTranslations,cfg); Native.DwmFlush();
+                        var gameBox=overlay.Bounds;
+                        Check(overlay.Displayed && overlay.CoversSource && area.Contains(gameBox) &&
+                            Math.Abs(gameBox.Left+gameBox.Right-area.Left-area.Right)<=1 &&
+                            ChangedPixels(frame,Frame.Capture(area),area,gameBox)>100,"game dialogue is centered and visible in shared captures");
+                        Check(frame.SameImage(overlay.CaptureBehindCaptions(area)),"game panel excluded from private OCR");
+                        cfg.Placement="below"; cfg.CaptionBackground="panel";
+                        overlay.DrawLines(area,lines,sampleTranslations,cfg); Native.DwmFlush();
+                        Check(overlay.CoversSource && overlay.VisibleMask==null && frame.SameImage(overlay.CaptureBehindCaptions(area)),
+                            "floating background uses private capture");
+                        cfg.CaptionBackground="auto";
+                        var dark=new Frame { Width=area.Width,Height=area.Height,ScaleX=1,ScaleY=1,Pixels=new byte[area.Width*area.Height*4] };
+                        var light=new Frame { Width=area.Width,Height=area.Height,ScaleX=1,ScaleY=1,
+                            Pixels=Enumerable.Repeat((byte)255,dark.Pixels.Length).ToArray() };
+                        var single=new[]{WebRow("Sample",30,25,120)};
+                        var translated=new Dictionary<string,string> {{"Sample","测试"}};
+                        overlay.DrawLines(area,single,translated,cfg,dark);
+                        Check(overlay.CoversSource && !overlay.BackgroundChanged(dark,area) && overlay.BackgroundChanged(light,area),
+                            "switch background when only destination contrast changes");
+                        var stable=overlay.Bounds;
+                        overlay.DrawLines(area,single,translated,cfg,light);
+                        Check(!overlay.CoversSource && overlay.Bounds==stable,"removing a panel does not shift the caption");
                         cfg.Placement="auto";
                         cfg.CaptureSubtitles = false;
                         overlay.DrawLines(area,lines,sampleTranslations,cfg); Native.DwmFlush(); await Task.Delay(100);
@@ -490,19 +755,49 @@ namespace ScreenLingo {
                         Check(ChangedPixels(frame,Frame.Capture(area),area,subtitle)==0,"capture excludes the subtitle strokes again");
                         cfg.CaptureSubtitles = true;
                         overlay.Dismiss();
-                        var session = new Session(cfg,area,overlay,delegate {});
+                        form.Activate(); form.Refresh(); Native.DwmFlush();
+                        await WaitFor(()=>!tracked.Area().IsEmpty,"target ready for live capture");
+                        var session = new Session(cfg,area,overlay,delegate {},null,null,tracked);
                         var run = session.Run();
                         for (int i = 0; i < 100 && !overlay.Displayed && !run.IsCompleted; i++) await Task.Delay(100);
                         bool visible = overlay.Displayed;
+                        if (run.IsFaulted) await run;
+                        Check(visible,"first live caption, "+session.Stats.Frames+" frames, foreground="+!tracked.Area().IsEmpty);
                         form.BackgroundImage = null; form.BackColor = Color.White; form.Refresh();
                         for (int i = 0; i < 50 && overlay.Displayed && !run.IsCompleted; i++) await Task.Delay(100);
                         Check(visible && !overlay.Displayed,"stale subtitles clear when source text disappears");
                         form.BackgroundImage = bitmap; form.Refresh();
                         for (int i = 0; i < 50 && !overlay.Displayed && !run.IsCompleted; i++) await Task.Delay(100);
                         Check(overlay.Displayed,"cached translation reappears with source text");
+                        using (var other=new Form { Text="Focus test",TopMost=true }) {
+                            other.Show(); other.Activate();
+                            var otherTarget=new WindowTarget(other.Handle,other.Text);
+                            await WaitFor(()=>tracked.Area().IsEmpty && !overlay.Displayed,"focus loss suspends window capture");
+                            other.Close();
+                            Check(otherTarget.Closed,"destroyed target is detected");
+                        }
+                        form.Activate();
+                        await WaitFor(()=>overlay.Displayed,"foreground window resumes with cached captions");
+                        form.WindowState=FormWindowState.Minimized;
+                        await WaitFor(()=>tracked.Area().IsEmpty && !overlay.Displayed,"minimized target hides captions");
+                        form.WindowState=FormWindowState.Normal; form.Activate();
+                        await WaitFor(()=>overlay.Displayed,"restoring target resumes captions");
+                        var warm=session.TakeIdle();
                         session.Stop();
                         try { await run; } catch (OperationCanceledException) {}
                         Check(visible && !overlay.Displayed,"live local session starts, renders and pauses");
+                        using (warm) {
+                            Check(warm!=null && session.Stats.Frames>0 && session.Stats.Recognized>0,"pause retains idle worker and frame metrics");
+                            Check((await warm.Translate(new[]{"Read this message"},CancellationToken.None)).Length==1,"retained model translates after pause");
+                        }
+                        using (var manager=new ModelManager(cfg.LocalModel==Config.Opus ? "opus" : "m2m100")) {
+                            manager.Show(form); await Task.Delay(100);
+                            var verify=Descendants(manager).OfType<Button>().Single(b=>b.Text==Ui.T("仅校验","Verify only"));
+                            verify.PerformClick();
+                            await WaitFor(()=>verify.Enabled && Descendants(manager).OfType<Label>().Any(l=>l.Text==Ui.T("校验通过","Verification passed")),
+                                "model manager verifies installed files offline");
+                            manager.Close();
+                        }
                         using (var serif = new SourceFont { Family = "Times New Roman", Style = FontStyle.Bold }.ForText("Hello","Microsoft YaHei UI",18))
                             Check(serif.Name == "Times New Roman" && serif.Bold,"supported source font and weight");
                         using (var cjk = new SourceFont { Family = "Consolas", Style = FontStyle.Bold }.ForText("翻译","Microsoft YaHei UI",18))
@@ -532,7 +827,7 @@ namespace ScreenLingo {
                             var selects = Descendants(settings).OfType<ComboBox>().ToList();
                             var provider = selects.Single(c => c.Items.OfType<KeyValuePair<string,string>>().Any(p=>p.Key=="deepl"));
                             var ocrEngine = selects.Single(c => c.Items.OfType<KeyValuePair<string,string>>().Any(p=>p.Key=="windows"));
-                            var ocrLanguage = selects.Single(c => c.Items.OfType<KeyValuePair<string,string>>().Any(p=>p.Value.Contains("跟随原文语言")));
+                            var ocrLanguage = selects.Single(c => c.Items.OfType<KeyValuePair<string,string>>().Any(p=>p.Value.Contains("中英混排")));
                             Ui.Select(ocrEngine,"local");
                             Check(!ocrLanguage.Enabled,"local OCR uses its own multilingual recognizer");
                             Ui.Select(ocrEngine,"windows");
@@ -545,9 +840,18 @@ namespace ScreenLingo {
                             var source = (ComboBox)grid.GetControlFromPosition(1,1);
                             var target = (ComboBox)grid.GetControlFromPosition(1,2);
                             Check(models.Visible && Ui.Value(models)==cfg.LocalModel,"selected local model shown in settings");
+                            var mode=selects.Single(c=>c.Items.OfType<KeyValuePair<string,string>>().Any(p=>p.Key=="balanced"));
+                            Check(mode.Visible && Ui.Value(mode)=="balanced","default local decoding mode");
+                            Ui.Select(mode,"fast");
                             Check(!Descendants(settings).OfType<Button>().Single(b => b.Text=="测试连接").Visible,"offline settings hide the API test");
                             var boxes = Descendants(settings).OfType<CheckBox>().ToList();
                             var capture = boxes.Single(b => b.Text=="截图和录屏包含译文");
+                            var place=selects.Single(c=>c.Items.OfType<KeyValuePair<string,string>>().Any(p=>p.Key=="game"));
+                            var background=selects.Single(c=>c.Items.OfType<KeyValuePair<string,string>>().Any(p=>p.Key=="outline"));
+                            var reveal=boxes.Single(b=>b.Text.Contains("悬停"));
+                            Ui.Select(background,"panel"); Ui.Select(place,"game");
+                            Check(reveal.Checked && !background.Enabled,"game style takes precedence over floating backgrounds");
+                            reveal.Checked=false;
                             var skip = boxes.Single(b => b.Text=="跳过已是目标语言的文字");
                             Check(capture.Checked==cfg.CaptureSubtitles && skip.Checked==cfg.SkipTargetLanguage,"switches show current values");
                             capture.Checked = !cfg.CaptureSubtitles; skip.Checked = !cfg.SkipTargetLanguage;
@@ -574,6 +878,9 @@ namespace ScreenLingo {
                             Check(chosen != null && chosen.LocalModel==Config.M2M && chosen.SourceLanguage=="JA" && chosen.Target=="EN",
                                 "settings save both translation languages and the selected model");
                             Check(chosen.UseLocalOcr==localOcrInstalled,"save the selected OCR engine");
+                            Check(chosen.TranslationMode=="fast" && cfg.TranslationMode=="balanced","save mode without mutating prior settings");
+                            Check(chosen.Placement=="game" && chosen.CaptionBackground=="panel" && !chosen.HoverOriginal,
+                                "save game, floating background and hover preferences");
                             Check(chosen.UseTranslationTable && chosen.Table.Lookup("Continue")=="继续游戏","save the imported table");
                             Check(chosen.CloseToTray && !cfg.CloseToTray,"saving applies the selected close action to the new configuration");
                             Check(chosen.CaptureSubtitles!=cfg.CaptureSubtitles && chosen.SkipTargetLanguage!=cfg.SkipTargetLanguage,

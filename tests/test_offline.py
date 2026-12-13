@@ -1,4 +1,6 @@
 """Fast regression tests without model downloads, a desktop or API keys."""
+import hashlib
+import io
 import sys
 import tempfile
 import unittest
@@ -6,7 +8,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
-from local import translate
+from local import install_model, translate
 from portable import screenlingo
 
 
@@ -24,6 +26,47 @@ class Echo:
 
 
 class TranslationTests(unittest.TestCase):
+    def test_offline_model_check(self):
+        with tempfile.TemporaryDirectory() as root, patch.object(install_model, "urlopen") as network:
+            folder = Path(root) / "missing"
+            files = {"model.bin": hashlib.sha256(b"good").hexdigest()}
+            with self.assertRaises(ValueError):
+                install_model.install(folder, "", files, verify_only=True)
+            self.assertFalse(folder.exists())
+            folder.mkdir()
+            model = folder / "model.bin"
+            model.write_bytes(b"bad")
+            with self.assertRaises(ValueError):
+                install_model.install(folder, "", files, verify_only=True)
+            self.assertEqual(model.read_bytes(), b"bad")
+            model.write_bytes(b"good")
+            install_model.install(folder, "", files, verify_only=True)
+            network.assert_not_called()
+
+    def test_model_repair_checks_before_replacing(self):
+        with tempfile.TemporaryDirectory() as root, patch.object(install_model, "urlopen") as network:
+            folder = Path(root)
+            model = folder / "model.bin"
+            model.write_bytes(b"original")
+            files = {model.name: hashlib.sha256(b"good").hexdigest()}
+            network.return_value = io.BytesIO(b"truncated")
+            with self.assertRaisesRegex(ValueError, "SHA-256"):
+                install_model.install(folder, "", files)
+            self.assertEqual(model.read_bytes(), b"original")
+            self.assertEqual(list(folder.iterdir()), [model])
+            network.return_value = io.BytesIO(b"good")
+            install_model.install(folder, "", files)
+            self.assertEqual(model.read_bytes(), b"good")
+            install_model.install(folder, "", files)
+            self.assertEqual(network.call_count, 2)
+
+    def test_decoding_modes(self):
+        for m2m, default in [(True, 3), (False, 4)]:
+            self.assertEqual(translate.beam_size("fast", m2m), 1)
+            self.assertEqual(translate.beam_size("balanced", m2m), default)
+            self.assertEqual(translate.beam_size("unknown", m2m), default)
+            self.assertEqual(translate.beam_size("quality", m2m), 5)
+
     def test_token_boundaries_and_order(self):
         model = Echo()
         for size in (509, 510, 511, 600, 1500):

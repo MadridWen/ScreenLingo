@@ -122,7 +122,13 @@ def token_chunks(pieces):
     yield pieces[start:]
 
 
-def translate_batch(texts, labels, translator, source, target, m2m, source_lang="EN", target_lang="ZH-HANS"):
+def beam_size(mode, m2m):
+    # Preserve the original search width for existing and portable installs.
+    return {"fast": 1, "balanced": 3 if m2m else 4, "quality": 5}.get(mode, 3 if m2m else 4)
+
+
+def translate_batch(texts, labels, translator, source, target, m2m, source_lang="EN", target_lang="ZH-HANS",
+                    mode="balanced"):
     output = [lookup_label(text, labels) for text in texts]
     pending = [index for index, value in enumerate(output) if value is None]
     if pending:
@@ -135,7 +141,7 @@ def translate_batch(texts, labels, translator, source, target, m2m, source_lang=
         tokens = [[source_token, *part, "</s>"] for _, part in chunks]
         limit = min(384, max(24, 3 * max(map(len, tokens)) + 12))
         results = translator.translate_batch(tokens, target_prefix=[[target_token] for _ in tokens] if m2m else None,
-                                             beam_size=3 if m2m else 4, max_batch_size=8, no_repeat_ngram_size=4,
+                                             beam_size=beam_size(mode, m2m), max_batch_size=8, no_repeat_ngram_size=4,
                                              max_input_length=512, max_decoding_length=limit)
         for (index, _), item in zip(chunks, results, strict=True):
             pieces = item.hypotheses[0]
@@ -162,6 +168,7 @@ def main():
     m2m = name == "m2m100-418m-int8"
     source_lang = os.environ.get("SCREENLINGO_SOURCE_LANGUAGE", "EN")
     target_lang = os.environ.get("SCREENLINGO_TARGET_LANGUAGE", "ZH-HANS")
+    mode = os.environ.get("SCREENLINGO_TRANSLATION_MODE", "balanced")
     english_to_simplified = (source_lang, target_lang) == ("EN", "ZH-HANS")
     if not m2m and not english_to_simplified:
         raise ValueError("This OPUS-MT model supports only English to Simplified Chinese.")
@@ -173,7 +180,7 @@ def main():
     for line in sys.stdin:
         try:
             texts = json.loads(line)
-            reply = {"texts": translate_batch(texts, labels, translator, source, target, m2m, source_lang, target_lang)}
+            reply = {"texts": translate_batch(texts, labels, translator, source, target, m2m, source_lang, target_lang, mode)}
         except Exception as exc:
             reply = {"error": str(exc)}
         print(json.dumps(reply, ensure_ascii=True), flush=True)

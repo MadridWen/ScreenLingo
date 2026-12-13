@@ -8,7 +8,9 @@ using System.Windows.Forms;
 
 namespace ScreenLingo {
     internal partial class Settings {
+        readonly Action beforeInstall;
         ComboBox closeAction, theme, language, minimize;
+        CheckBox adaptive, keepHistory;
         CheckBox login, trayStart, autoStart, onTop, remember, pauseLock, battery, notify, failures, updates;
         internal Config Replacement { get; private set; }
         static string T(string zh,string en) { return Ui.T(zh,en); }
@@ -59,15 +61,20 @@ namespace ScreenLingo {
             Row(g,T("开始翻译后","When translating"),minimize);
             pauseLock=Option(g,T("锁屏时暂停，解锁后继续翻译","Pause on screen lock and resume on unlock"),result.PauseOnLock);
             battery=Option(g,T("电池供电时将采样间隔加倍","Double the capture interval on battery power"),result.BatterySaver);
+            adaptive=Option(g,T("画面变化时加快采样，静止时降低频率","Sample faster after changes and slower when idle"),result.AdaptiveSampling);
 
             Section(g,T("通知","Notifications"));
             notify=Option(g,T("开始或暂停翻译时显示通知","Notify when translation starts or pauses"),result.NotifyToggle);
             failures=Option(g,T("翻译失败时弹窗提醒","Show a dialog when translation fails"),result.NotifyFailure);
 
             Section(g,T("数据管理","Data"));
+            keepHistory=Option(g,T("仅在本次运行中保留翻译历史（关闭后清空）","Keep history for this run (turn off to clear)"),result.KeepHistory);
             var actions=new FlowLayoutPanel { AutoSize=true,Dock=DockStyle.Fill };
             actions.Controls.Add(ActionButton(T("导入配置…","Import…"),ImportSettings));
             actions.Controls.Add(ActionButton(T("导出配置…","Export…"),ExportSettings));
+            actions.Controls.Add(ActionButton(T("模型管理…","Manage models…"),delegate {
+                using (var manager=new ModelManager("opus",beforeInstall)) manager.ShowDialog(this);
+            }));
             actions.Controls.Add(ActionButton(T("打开模型文件夹","Models folder"),delegate {
                 try {
                     var folder=Directory.CreateDirectory(Path.Combine(Config.Root,"models"));
@@ -75,8 +82,8 @@ namespace ScreenLingo {
                 } catch(Exception ex) { feedback.Text=ex.Message; }
             }));
             actions.Controls.Add(ActionButton(T("恢复默认设置","Reset defaults"),delegate {
-                if (MessageBox.Show(this,T("恢复默认设置并停用对照表？保留对照表和 API 连接信息。保存后生效。",
-                    "Reset preferences and disable the table? The table and API connections will be kept. Save to apply."),
+                if (MessageBox.Show(this,T("恢复默认设置、删除应用配置并停用对照表？保留对照表和 API 连接信息。保存后生效。",
+                    "Reset preferences, remove app profiles and disable the table? The table and API connections will be kept. Save to apply."),
                     Text,MessageBoxButtons.OKCancel,MessageBoxIcon.Question)!=DialogResult.OK) return;
                 Replacement=Preferences.Reset(result); DialogResult=DialogResult.Retry;
             }));
@@ -95,6 +102,8 @@ namespace ScreenLingo {
             result.Theme=Ui.Value(theme); result.UiLanguage=Ui.Value(language);
             result.AlwaysOnTop=onTop.Checked; result.RememberPosition=remember.Checked;
             result.PauseOnLock=pauseLock.Checked; result.BatterySaver=battery.Checked;
+            result.AdaptiveSampling=adaptive.Checked;
+            result.KeepHistory=keepHistory.Checked;
             result.NotifyToggle=notify.Checked; result.NotifyFailure=failures.Checked; result.CheckUpdates=updates.Checked;
         }
         void ExportSettings(object sender,EventArgs args) {

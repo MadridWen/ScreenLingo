@@ -23,9 +23,24 @@ namespace ScreenLingo {
         public bool Paragraph;
         public bool SkipTranslation;
         public string TableTranslation;
+        public List<TranslationTable.Part> Parts;
+        public IEnumerable<string> Sources() {
+            if (SkipTranslation || TableTranslation!=null) yield break;
+            if (Parts==null) yield return Text;
+            else foreach (var part in Parts) if (part.Source!=null) yield return part.Source;
+        }
         public string Caption(IDictionary<string,string> translations) {
             if (SkipTranslation) return null;
             string value = TableTranslation;
+            if (value==null && Parts!=null) {
+                var caption=new StringBuilder();
+                foreach (var part in Parts) {
+                    string fragment=part.Literal;
+                    if (part.Source!=null && !translations.TryGetValue(part.Source,out fragment)) return null;
+                    caption.Append(fragment);
+                }
+                value=caption.ToString();
+            }
             if (value == null) translations.TryGetValue(Text,out value);
             return value == Text ? null : value;
         }
@@ -97,6 +112,22 @@ namespace ScreenLingo {
         }
     }
     internal static class Recognition {
+        internal static string MixedLanguage(Config config,IEnumerable<string> tags) {
+            if (!String.IsNullOrEmpty(config.OcrLanguage) ||
+                (!String.IsNullOrEmpty(config.SourceLanguage) && config.SourceLanguage!="EN") ||
+                (config.Target!="ZH-HANS" && config.Target!="ZH-HANT")) return null;
+            return tags.FirstOrDefault(t => t.StartsWith(config.Target,StringComparison.OrdinalIgnoreCase))
+                ?? tags.FirstOrDefault(t => t.StartsWith("zh-",StringComparison.OrdinalIgnoreCase));
+        }
+        public static OcrEngine Engine(Config config) {
+            // The English recognizer can silently drop entire Chinese lines.
+            var mixed=MixedLanguage(config,OcrEngine.AvailableRecognizerLanguages.Select(l=>l.LanguageTag));
+            if (mixed!=null) {
+                var engine=OcrEngine.TryCreateFromLanguage(new Language(mixed));
+                if (engine!=null) return engine;
+            }
+            return Engine(config.OcrLanguage,config.SourceLanguage);
+        }
         public static OcrEngine Engine(string tag, string sourceLanguage = null) {
             var installed = OcrEngine.AvailableRecognizerLanguages;
             if (String.IsNullOrEmpty(tag) && !String.IsNullOrEmpty(sourceLanguage)) {

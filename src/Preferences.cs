@@ -27,7 +27,7 @@ namespace ScreenLingo {
         // Endpoints can also contain credentials. Never load them, API keys or
         // machine-specific startup permissions from somebody else's backup.
         public static string Export(Config current) {
-            var omit = new[]{"DeepLSecret","ChatSecret","DeepLUrl","ChatUrl","StartAtLogin","AutoTranslate","WindowPosition"};
+            var omit = new[]{"DeepLSecret","ChatSecret","DeepLUrl","ChatUrl","StartAtLogin","AutoTranslate","WindowPosition","Profiles","KeepHistory"};
             var data = typeof(Config).GetProperties().Where(p=>!omit.Contains(p.Name))
                 .ToDictionary(p=>p.Name,p=>p.GetValue(current,null));
             return Config.Serializer().Serialize(new { ScreenLingoBackup = 1, Settings = data });
@@ -42,6 +42,7 @@ namespace ScreenLingo {
                 throw new InvalidDataException(Ui.T("请选择屏译导出的配置文件。","Choose a ScreenLingo backup."));
             var c = file.Settings;
             if (!new[]{"local","deepl","chat"}.Contains(c.Provider) ||
+                !new[]{"fast","balanced","quality"}.Contains(c.TranslationMode) ||
                 !new[]{"system","dark","light"}.Contains(c.Theme) || !new[]{"system","zh","en"}.Contains(c.UiLanguage) ||
                 String.IsNullOrWhiteSpace(c.Target) || c.Interval<250 || c.Interval>10000 ||
                 (c.Area!=null && (c.Area.Length!=4 || c.Area[2]<1 || c.Area[3]<1)) ||
@@ -50,6 +51,8 @@ namespace ScreenLingo {
             if (c.Table!=null) c.Table.Validate();
             c.StartAtLogin = current.StartAtLogin;
             c.AutoTranslate = current.AutoTranslate;
+            c.Profiles = current.Profiles;
+            c.KeepHistory = current.KeepHistory;
             c.WindowPosition = c.RememberPosition ? current.WindowPosition : null;
             KeepConnections(c,current);
             return c;

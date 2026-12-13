@@ -41,8 +41,8 @@ namespace ScreenLingo {
             bool deep = c.Provider == "deepl";
             Uri endpoint;
             if (!Uri.TryCreate(deep ? c.DeepLUrl : c.ChatUrl, UriKind.Absolute, out endpoint) ||
-                (endpoint.Scheme != "https" && endpoint.Scheme != "http"))
-                throw new InvalidOperationException(Ui.T("请输入完整的 HTTP 或 HTTPS 接口地址。","Enter a full HTTP or HTTPS endpoint."));
+                (endpoint.Scheme != "https" && !(endpoint.Scheme == "http" && endpoint.IsLoopback)))
+                throw new InvalidOperationException(Ui.T("远程接口请使用 HTTPS，只有本机回环地址可使用 HTTP。","Use HTTPS for remote endpoints. HTTP is allowed only on loopback."));
             if (deep && String.IsNullOrWhiteSpace(c.DeepLSecret)) throw new InvalidOperationException(Ui.T("请先在设置中填写 DeepL API 密钥。","Enter a DeepL API key."));
             if (!deep && String.IsNullOrWhiteSpace(c.ChatModel)) throw new InvalidOperationException(Ui.T("请先在设置中填写服务商提供的模型名。","Enter the provider's model name."));
         }
@@ -83,6 +83,7 @@ namespace ScreenLingo {
 
         public async Task<string[]> Translate(string[] texts, CancellationToken token) {
             token.ThrowIfCancellationRequested();
+            if (config.Provider != "local") Validate(config);
             string[] output;
             if (config.Provider == "local") output = await Local(texts, token);
             else {
@@ -144,6 +145,7 @@ namespace ScreenLingo {
                 };
                 start.EnvironmentVariables["PYTHONIOENCODING"] = "utf-8";
                 start.EnvironmentVariables["SCREENLINGO_LOCAL_MODEL"] = config.LocalModel;
+                start.EnvironmentVariables["SCREENLINGO_TRANSLATION_MODE"] = config.TranslationMode ?? "balanced";
                 start.EnvironmentVariables["SCREENLINGO_SOURCE_LANGUAGE"] = config.TranslationSource();
                 start.EnvironmentVariables["SCREENLINGO_TARGET_LANGUAGE"] = config.Target;
                 worker = Process.Start(start);

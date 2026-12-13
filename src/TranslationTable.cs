@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Linq;
 using System.Text;
 using System.Text.RegularExpressions;
 using Microsoft.VisualBasic.FileIO;
@@ -14,6 +15,50 @@ namespace ScreenLingo {
         public const string Template = "原文,译文\r\nNew Game,新游戏\r\nContinue,继续游戏\r\n\"Hello, world!\",你好，世界！\r\n";
         static readonly Regex Spaces = new Regex(@"\s+");
         Dictionary<string,string> index;
+        Dictionary<char,int[]> lengths;
+
+        // Keep Latin words and identifiers intact, but allow adjacent CJK terms.
+        static bool Word(char c) {
+            return (Char.IsLetterOrDigit(c) || c=='_') && !(c>=0x3040 && c<=0x9fff) && !(c>=0xac00 && c<=0xd7af);
+        }
+        internal sealed class Part {
+            internal string Literal, Source;
+        }
+        internal List<Part> Split(string text,Func<string,bool> eligible) {
+            if (lengths==null) {
+                Lookup(text);
+                lengths=index.Keys.GroupBy(k=>Char.ToUpperInvariant(k[0]))
+                    .ToDictionary(g=>g.Key,g=>g.Select(k=>k.Length).Distinct().OrderByDescending(n=>n).ToArray());
+            }
+            text=Key(text);
+            var parts=new List<Part>();
+            int start=0;
+            for (int i=0;i<text.Length;i++) {
+                if (i>0 && Word(text[i-1]) && Word(text[i])) continue;
+                int[] sizes;
+                if (!lengths.TryGetValue(Char.ToUpperInvariant(text[i]),out sizes)) continue;
+                foreach (int size in sizes) {
+                    int end=i+size;
+                    if (end>text.Length || (end<text.Length && Word(text[end-1]) && Word(text[end]))) continue;
+                    string translation;
+                    if (!index.TryGetValue(text.Substring(i,size),out translation)) continue;
+                    AddGap(parts,text.Substring(start,i-start),eligible);
+                    parts.Add(new Part { Literal=translation });
+                    start=end; i=end-1; break;
+                }
+            }
+            if (parts.Count==0) return null;
+            AddGap(parts,text.Substring(start),eligible);
+            return parts;
+        }
+        static void AddGap(List<Part> parts,string text,Func<string,bool> eligible) {
+            if (text.Length==0) return;
+            string source=text.Trim();
+            if (!eligible(source)) { parts.Add(new Part { Literal=text }); return; }
+            if (text.StartsWith(" ")) parts.Add(new Part { Literal=" " });
+            parts.Add(new Part { Source=source });
+            if (text.EndsWith(" ")) parts.Add(new Part { Literal=" " });
+        }
 
         static string Key(string value) { return Spaces.Replace(value.Trim()," "); }
         internal void Validate() {

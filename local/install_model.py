@@ -30,14 +30,17 @@ M2M_FILES = {
 }
 
 
-def install(model_dir, base, files):
-    model_dir.mkdir(parents=True, exist_ok=True)
+def install(model_dir, base, files, verify_only=False):
+    if not verify_only:
+        model_dir.mkdir(parents=True, exist_ok=True)
     for name, expected in files.items():
         path = model_dir / name
         if path.exists():
             with path.open("rb") as stream:
                 if hashlib.file_digest(stream, "sha256").hexdigest() == expected:
                     continue
+        if verify_only:
+            raise ValueError(f"Missing or corrupt file: {name}")
         print(f"Downloading {name}", flush=True)
         temp = None
         try:
@@ -45,9 +48,13 @@ def install(model_dir, base, files):
                 temp = Path(output.name)
                 checksum = hashlib.sha256()
                 with urlopen(base + name, timeout=120) as response:
+                    received = 0
                     while chunk := response.read(1024 * 1024):
                         output.write(chunk)
                         checksum.update(chunk)
+                        received += len(chunk)
+                        if received % (8 * 1024 * 1024) == 0:
+                            print(f"{name}: {received // (1024 * 1024)} MiB", flush=True)
             if checksum.hexdigest() != expected:
                 raise ValueError(f"SHA-256 mismatch: {name}")
             os.replace(temp, path)
@@ -61,8 +68,9 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--model", choices=("opus", "m2m100", "all"), default="all")
     parser.add_argument("--directory", type=Path, default=ROOT / "models")
+    parser.add_argument("--verify-only", action="store_true")
     args = parser.parse_args()
     if args.model in ("opus", "all"):
-        install(args.directory / "opus-mt-en-zh-int8", OPUS_URL, OPUS_FILES)
+        install(args.directory / "opus-mt-en-zh-int8", OPUS_URL, OPUS_FILES, args.verify_only)
     if args.model in ("m2m100", "all"):
-        install(args.directory / "m2m100-418m-int8", M2M_URL, M2M_FILES)
+        install(args.directory / "m2m100-418m-int8", M2M_URL, M2M_FILES, args.verify_only)

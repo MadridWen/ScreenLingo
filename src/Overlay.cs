@@ -17,7 +17,35 @@ namespace ScreenLingo {
         public Rectangle Bounds { get {
             Native.Edges r; Native.GetWindowRect(Handle,out r); return Rectangle.FromLTRB(r.Left,r.Top,r.Right,r.Bottom);
         } }
-        public void Dismiss() { if (Displayed) Native.ShowWindow(Handle,0); VisibleMask = null; CoversSource = false; }
+        readonly List<Rectangle> hits=new List<Rectangle>();
+        struct BackgroundSample {
+            public Rectangle Box;
+            public Color Ink,Paper;
+            public bool Panel;
+        }
+        readonly List<BackgroundSample> samples=new List<BackgroundSample>();
+        public bool BackgroundChanged(Frame frame,Rectangle area) {
+            foreach (var sample in samples)
+                if (sample.Panel!=CaptionLayout.NeedsPanel(frame,area,sample.Box,sample.Ink,sample.Paper)) return true;
+            return false;
+        }
+        readonly System.Diagnostics.Stopwatch dwell=new System.Diagnostics.Stopwatch();
+        Rectangle candidate,hidden;
+        public void Dismiss() {
+            hits.Clear(); samples.Clear(); hidden=candidate=Rectangle.Empty; dwell.Reset();
+            HideSurface();
+        }
+        void HideSurface() { if (Displayed) Native.ShowWindow(Handle,0); VisibleMask = null; CoversSource = false; }
+        internal bool UpdateHover(Point cursor) {
+            var hit=Rectangle.Empty;
+            for (int i=hits.Count-1;i>=0;i--) {
+                if (hits[i].Contains(cursor)) { hit=hits[i]; break; }
+            }
+            if (hit!=candidate) { candidate=hit; dwell.Restart(); }
+            var next=dwell.ElapsedMilliseconds>=250 ? candidate : Rectangle.Empty;
+            if (next==hidden) return false;
+            hidden=next; return true;
+        }
         public Frame CaptureBehindCaptions(Rectangle area, byte[] reuse = null) {
             // An opaque paragraph covers the original pixels. Capture the underlying window directly.
             bool excluded = Native.SetWindowDisplayAffinity(Handle,0x11);
@@ -58,7 +86,22 @@ namespace ScreenLingo {
             var below = new Point(src.Left, src.Bottom + gap);
             var above = new Point(src.Left, src.Top - size.Height - gap);
             var right = new Point(src.Right + gap, src.Top);
-            var points = c.Placement=="auto" ? new[] { below, above } :
+            var left = new Point(src.Left-size.Width-gap,src.Top);
+            // A taller translation can clip the lip of the row underneath.
+            // Allow a small sideways nudge without drifting into another column.
+            if (c.Placement=="auto") {
+                int limit=Math.Max(32,src.Height*2);
+                foreach (var r in occupied) {
+                    if (r.Bottom<=src.Top || r.Top>=src.Top+size.Height) continue;
+                    if (r.Right>src.Right && r.Right<=src.Right+limit)
+                        right.X=Math.Max(right.X,r.Right+gap);
+                    if (r.Left<src.Left && r.Left>=src.Left-limit)
+                        left.X=Math.Min(left.X,r.Left-size.Width-gap);
+                }
+            }
+            var points = c.Placement=="auto" ? new[] { below, above, right, left,
+                new Point(src.Right-size.Width,below.Y), new Point(src.Right-size.Width,above.Y),
+                new Point(src.Left+(src.Width-size.Width)/2,below.Y), new Point(src.Left+(src.Width-size.Width)/2,above.Y) } :
                 new[] { c.Placement=="above" ? above : c.Placement=="right" ? right : below };
             Rectangle best = Rectangle.Empty;
             long score = Int64.MaxValue;
@@ -68,33 +111,53 @@ namespace ScreenLingo {
                 var box = new Rectangle(x, y, size.Width, size.Height);
                 long overlap = 0;
                 foreach (var o in occupied) { var hit = Rectangle.Intersect(box,o); overlap += (long)hit.Width*hit.Height; }
-                long cost = overlap * 10000L + Math.Abs(x - below.X) + Math.Abs(y - below.Y);
+                long cost = overlap * 100000L + Math.Abs(x - below.X-c.OffsetX) + Math.Abs(y - below.Y-c.OffsetY);
                 if (cost < score) { score = cost; best = box; }
+                if (cost==0) break;
             }
             return best;
         }
         sealed class Caption {
             public Rectangle Box; public string Text; public float Pixels; public Color Ink; public string Family; public FontStyle Style;
             public bool Inline; public Color Paper;
+            public bool Panel;
+            public int Padding;
         }
         static bool HasRowNeighbor(Rectangle src, Rectangle other) {
             int overlap = Math.Min(src.Bottom,other.Bottom)-Math.Max(src.Top,other.Top);
             int gap = Math.Max(src.Left-other.Right,other.Left-src.Right);
             return gap>=0 && gap<=src.Height*2 && overlap>Math.Min(src.Height,other.Height)*0.65;
         }
-        static float FitText(Graphics g, Font font, string text, Size box, StringFormat format) {
-            float px = font.Size;
-            while (px>7) {
-                using (var trial = new Font(font.FontFamily,px,font.Style,GraphicsUnit.Pixel)) {
-                    var measured = g.MeasureString(text,trial,Math.Max(1,box.Width-2),format);
-                    if (measured.Height<=box.Height && measured.Width<=box.Width) break;
-                }
-                px -= 1;
+        static Caption GameCaption(Graphics g,Rectangle area,IList<Line> lines,IDictionary<string,string> translations,
+                Config config,StringFormat format) {
+            var text=String.Join("\n",lines.Select(l=>l.Caption(translations)).Where(t=>!String.IsNullOrEmpty(t)));
+            if (text.Length==0 || area.Width<32 || area.Height<24) return null;
+            int pad=Math.Min(12,Math.Max(3,area.Height/20));
+            int width=Math.Min(1400,area.Width*9/10)-2*pad;
+            int height=Math.Min(area.Height-2*pad,Math.Max(48,area.Height*2/3));
+            float px=config.FontPixels>0 ? config.FontPixels : Math.Max(16,Math.Min(42,area.Width/58f));
+            using (var font=new Font(config.Typeface,px,FontStyle.Regular,GraphicsUnit.Pixel)) {
+                var size=CaptionLayout.Wrap(g,font,text,new Size(width,height),format,out px);
+                size.Width+=2*pad; size.Height+=2*pad;
+                return new Caption { Panel=true, Text=text, Pixels=px, Padding=pad,
+                    Box=CaptionLayout.GameBox(area,size,config),Family=font.Name,Style=font.Style,
+                    Ink=Color.White,Paper=Color.FromArgb(222,13,17,24) };
             }
-            return Math.Max(7,px);
         }
-        public void DrawLines(Rectangle area, IList<Line> lines, IDictionary<string,string> translations, Config config) {
+        static void PaintPanel(Graphics g,Rectangle rect,Color color) {
+            int d=Math.Min(14,Math.Min(rect.Width,rect.Height));
+            using (var path=new GraphicsPath())
+            using (var brush=new SolidBrush(color)) {
+                path.AddArc(rect.Left,rect.Top,d,d,180,90);
+                path.AddArc(rect.Right-d,rect.Top,d,d,270,90);
+                path.AddArc(rect.Right-d,rect.Bottom-d,d,d,0,90);
+                path.AddArc(rect.Left,rect.Bottom-d,d,d,90,90);
+                path.CloseFigure(); g.FillPath(brush,path);
+            }
+        }
+        public void DrawLines(Rectangle area, IList<Line> lines, IDictionary<string,string> translations, Config config,Frame frame=null) {
             SetCaptureMode(config.CaptureSubtitles);
+            samples.Clear();
             var occupied = lines.Select(line => { var r = line.Bounds; r.Offset(area.Location); return r; }).ToList();
             var captions = new List<Caption>();
             using (var measure = new Bitmap(1, 1))
@@ -104,7 +167,12 @@ namespace ScreenLingo {
                 inlineFormat.LineAlignment = StringAlignment.Center;
                 inlineFormat.FormatFlags &= ~StringFormatFlags.NoClip;
                 inlineFormat.Trimming = StringTrimming.EllipsisCharacter;
-                for (int i = 0; i < lines.Count; i++) {
+                if (config.Placement=="game") {
+                    format.Alignment=format.LineAlignment=StringAlignment.Center;
+                    var screen=Screen.FromRectangle(area).Bounds;
+                    var game=GameCaption(g,Rectangle.Intersect(area,screen),lines,translations,config,format);
+                    if (game!=null) captions.Add(game);
+                } else for (int i = 0; i < lines.Count; i++) {
                     string text = lines[i].Caption(translations);
                     if (text == null) continue;
                     var src = occupied[i];
@@ -114,29 +182,47 @@ namespace ScreenLingo {
                     var source = lines[i].SourceFont;
                     using (var type = source == null ? new Font(config.Typeface,px,FontStyle.Regular,GraphicsUnit.Pixel) :
                             source.ForText(text,config.Typeface,px)) {
-                        int wrapWidth = Math.Max(1, Math.Min(monitor.Width - 8, Math.Max(250, src.Width + 48)));
-                        var measured = g.MeasureString(text, type, wrapWidth, format);
-                        var size = new Size(Math.Min(wrapWidth + 6, (int)Math.Ceiling(measured.Width) + 8),
-                            Math.Min(monitor.Height, (int)Math.Ceiling(measured.Height) + 6));
-                        var box = Place(src, size, monitor, occupied, config);
-                        var below = new Rectangle(src.Left,src.Bottom+3,size.Width,size.Height);
-                        bool inline = config.Placement=="inline" || config.Placement=="auto" && config.OffsetX==0 && config.OffsetY==0 &&
-                            (lines[i].Paragraph || occupied.Any(r=>HasRowNeighbor(src,r) || below.IntersectsWith(r) || box.IntersectsWith(r)));
-                        var ink = lines[i].Color;
+                        var ink = lines[i].Color.IsEmpty ? Color.White : lines[i].Color;
                         var paper = lines[i].Paper.IsEmpty ? Color.White : lines[i].Paper;
-                        if (inline) {
-                            box = Rectangle.Intersect(src,monitor);
-                            if (box.Width<2 || box.Height<2) continue;
-                            px = FitText(g,type,text,box.Size,inlineFormat);
-                            if (Math.Abs(ink.GetBrightness()-paper.GetBrightness())<0.40)
-                                ink = paper.GetBrightness()>0.5 ? Color.FromArgb(26,29,32) : Color.White;
+                        bool panel=config.CaptionBackground=="panel";
+                        int pad=Math.Max(config.CaptionBackground=="outline" ? 3 : 6,(int)Math.Ceiling(px/12f)+1);
+                        int preferred=Math.Max(src.Width+48,(int)(Math.Sqrt(text.Length)*px*2.4));
+                        int width=Math.Min(monitor.Width-2*pad,Math.Max(250,Math.Min(monitor.Width*2/3,preferred)));
+                        var size=CaptionLayout.Wrap(g,type,text,new Size(width,monitor.Height/3),format,out px);
+                        size.Width+=2*pad; size.Height+=2*pad;
+                        var box = Place(src, size, monitor, occupied, config);
+                        bool inline=config.Placement=="inline";
+                        bool auto=config.Placement=="auto" && config.OffsetX==0 && config.OffsetY==0;
+                        bool blocked=auto && occupied.Any(r=>box.IntersectsWith(r));
+                        if (inline || auto && (lines[i].Paragraph || blocked || occupied.Any(r=>HasRowNeighbor(src,r)))) {
+                            var original=Rectangle.Intersect(src,monitor);
+                            if (original.Width<3 || original.Height<2) continue;
+                            float fit=CaptionLayout.Fit(g,type,text,new Size(original.Width-2,original.Height),inlineFormat,7);
+                            if (inline || blocked || fit>=Math.Min(12,type.Size*0.8f)) {
+                                inline=true; box=original; px=fit; panel=false;
+                                ink=CaptionLayout.Readable(ink,paper);
+                            }
+                        }
+                        if (!inline && config.CaptionBackground=="auto") {
+                            panel=CaptionLayout.NeedsPanel(frame,area,box,ink,paper);
+                            samples.Add(new BackgroundSample { Box=box,Ink=ink,Paper=paper,Panel=panel });
+                        }
+                        if (panel) {
+                            var opposite=CaptionLayout.Opposite(ink);
+                            paper=Color.FromArgb(232,opposite);
+                            ink=CaptionLayout.Readable(ink,opposite==Color.Black ? Color.FromArgb(23,23,23) : Color.FromArgb(232,232,232));
                         }
                         occupied.Add(box);
                         captions.Add(new Caption { Box = box, Text = text, Pixels = px, Ink = ink, Inline=inline, Paper=paper,
-                            Family = type.Name, Style = type.Style });
+                            Panel=panel,Padding=pad,Family = type.Name, Style = type.Style });
                     }
                 }
                 if (captions.Count == 0) { Dismiss(); return; }
+                hits.Clear();
+                if (config.HoverOriginal) hits.AddRange(captions.Select(c=>c.Box));
+                if (!hits.Contains(candidate)) { candidate=hidden=Rectangle.Empty; dwell.Reset(); }
+                if (!hidden.IsEmpty) captions.RemoveAll(c=>c.Box==hidden);
+                if (captions.Count==0) { HideSurface(); return; }
                 Rectangle total = captions.Select(c => c.Box).Aggregate(Rectangle.Union);
                 using (var image = new Bitmap(total.Width, total.Height, PixelFormat.Format32bppPArgb))
                 using (var painter = Graphics.FromImage(image)) {
@@ -155,18 +241,25 @@ namespace ScreenLingo {
                             }
                             continue;
                         }
-                        rect.Inflate(-2,-2);
+                        if (cap.Panel) {
+                            PaintPanel(painter,rect,cap.Paper);
+                            rect.Inflate(-cap.Padding,-cap.Padding);
+                            using (var ink=new SolidBrush(cap.Ink))
+                            using (var font=new Font(cap.Family,cap.Pixels,cap.Style,GraphicsUnit.Pixel))
+                                painter.DrawString(cap.Text,font,ink,rect,format);
+                            continue;
+                        }
+                        rect.Inflate(-cap.Padding,-cap.Padding);
                         using (var path = new GraphicsPath())
                         using (var family = new FontFamily(cap.Family))
                         using (var fill = new SolidBrush(cap.Ink))
-                        using (var outline = new Pen(cap.Ink.GetBrightness() > 0.48 ? Color.FromArgb(225,18,23,28) :
-                            Color.FromArgb(235,252,252,249), Math.Max(2f,cap.Pixels/7f))) {
+                        using (var outline = new Pen(Color.FromArgb(242,CaptionLayout.Opposite(cap.Ink)),Math.Max(2f,cap.Pixels/7f))) {
                             outline.LineJoin = LineJoin.Round;
                             path.AddString(cap.Text, family, (int)cap.Style, cap.Pixels, rect, format);
                             painter.DrawPath(outline,path); painter.FillPath(fill,path);
                         }
                     }
-                    CoversSource = captions.Any(c=>c.Inline);
+                    CoversSource = captions.Any(c=>c.Inline || c.Panel);
                     var mask = captureSubtitles && !CoversSource ? new CaptionMask(image,total.Location) : null;
                     Present(total,image);
                     VisibleMask = mask;
